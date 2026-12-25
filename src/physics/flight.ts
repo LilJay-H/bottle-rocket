@@ -620,12 +620,17 @@ export function stepPhysics(
       ? computeMassAeroMetrics(state.resolved, state.waterMass, true, state.stageDeployed, state.stageDeployPerfect)
       : metrics;
 
-    // Parasitic drag (body + wing airfoil profile drag)
+    // Parasitic drag (body + wing airfoil profile drag), reduced when active gyro trims attitude
+    const trimDragFactor =
+      !state.isSplit && !state.finBroken && avionics.activeTrimDragFactor > 0
+        ? avionics.activeTrimDragFactor
+        : 1.0;
     const cdBase = Math.max(C.CD_MIN, bottle.cd0 * (1 + nose.cdMod));
     const fDragPara =
       q *
       (aeroMetrics.areaRef * (cdBase + C.C_D_ALPHA * sinA * sinA) +
-        aeroMetrics.activeAreaWing * C.C_D_WING);
+        aeroMetrics.activeAreaWing * C.C_D_WING) *
+      trimDragFactor;
 
     // Lift & induced drag (only when active wing area > 0)
     let fLift = 0;

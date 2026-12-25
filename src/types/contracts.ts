@@ -58,6 +58,8 @@ export interface AvionicsPart extends PartBase {
   readonly ctrlTorqueBase: number; // N*m constant torque (gyro / stage2)
   readonly ctrlTorqueQ: number; // N*m per Pa dynamic pressure
   readonly gyroDamping: number; // extra angular velocity damping (1/s)
+  readonly activeTrimDragFactor: number; // parasitic drag multiplier from active gyro trim (1.0 = none)
+  readonly glideArBonus: number; // multiplicative AR_eff boost for non-stage2 wings (1.0 = none)
   readonly stage2AreaWing: number; // added wing area upon deploy (m^2)
   readonly stage2AreaCap: number; // max combined wing area (m^2)
   readonly stage2ArEff: number; // AR_eff on normal deploy

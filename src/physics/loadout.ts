@@ -86,6 +86,8 @@ export function computeMassAeroMetrics(
     activeArEff = stageDeployPerfect
       ? avionics.stage2ArEffPerfect
       : avionics.stage2ArEff;
+  } else if (!finBroken && activeAreaWing > 0 && avionics.glideArBonus > 1) {
+    activeArEff = fins.arEff * avionics.glideArBonus;
   }
 
   const wBody = areaRef * C.W_BODY_MULT;

@@ -1,46 +1,47 @@
 import type { MilestoneDef } from '../types/contracts';
+import rawMilestones from './milestones.json';
 
-export const MILESTONES: readonly MilestoneDef[] = [
-  {
-    id: 'ms_sandbox',
-    distance: 25,
-    name: '校操场沙坑',
-    reward: 25,
-    visualKind: 'sandbox',
-  },
-  {
-    id: 'ms_wall',
-    distance: 60,
-    name: '教学楼围墙',
-    reward: 45,
-    visualKind: 'wall',
-  },
-  {
-    id: 'ms_shop',
-    distance: 120,
-    name: '社区小卖部',
-    reward: 75,
-    visualKind: 'shop',
-  },
-  {
-    id: 'ms_lake',
-    distance: 220,
-    name: '城市公园湖面',
-    reward: 120,
-    visualKind: 'lake',
-  },
-  {
-    id: 'ms_bridge',
-    distance: 380,
-    name: '跨河大桥',
-    reward: 190,
-    visualKind: 'bridge',
-  },
-  {
-    id: 'ms_tower',
-    distance: 550,
-    name: '郊区信号塔',
-    reward: 300,
-    visualKind: 'tower',
-  },
-];
+const VALID_VISUAL_KINDS = new Set<MilestoneDef['visualKind']>([
+  'sandbox',
+  'wall',
+  'shop',
+  'lake',
+  'bridge',
+  'tower',
+]);
+
+function validateMilestones(items: typeof rawMilestones): readonly MilestoneDef[] {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('milestones.json must contain a non-empty array');
+  }
+  const seenIds = new Set<string>();
+  let prevDist = -Infinity;
+
+  const validated = items.map((m) => {
+    if (seenIds.has(m.id)) {
+      throw new Error(`Duplicate milestone id "${m.id}" in milestones.json`);
+    }
+    seenIds.add(m.id);
+    if (!Number.isFinite(m.distance) || m.distance <= prevDist) {
+      throw new Error(`Milestones must be strictly sorted by ascending distance (${m.id})`);
+    }
+    prevDist = m.distance;
+    if (!Number.isFinite(m.reward) || m.reward < 0) {
+      throw new Error(`Invalid reward on milestone "${m.id}"`);
+    }
+    if (!VALID_VISUAL_KINDS.has(m.visualKind as MilestoneDef['visualKind'])) {
+      throw new Error(`Invalid visualKind "${m.visualKind}" on milestone "${m.id}"`);
+    }
+    return Object.freeze({
+      id: m.id,
+      distance: m.distance,
+      name: m.name,
+      reward: m.reward,
+      visualKind: m.visualKind as MilestoneDef['visualKind'],
+    });
+  });
+
+  return Object.freeze(validated);
+}
+
+export const MILESTONES: readonly MilestoneDef[] = validateMilestones(rawMilestones);

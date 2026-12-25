@@ -23,10 +23,22 @@ export class Camera2D {
     this.height = Math.max(240, height);
   }
 
+  private getLaunchpadView(): { x: number; y: number; ppm: number } {
+    const ppm = Math.max(22, Math.min(34, this.width / 46));
+    // Anchor x=0m at 46% of viewport width so rocket, drag arc & windsock (x=-2.2m)
+    // sit cleanly to the right of the bottom-left #launchpad-deck at 1280x720 and 1440x900.
+    const padScreenXRatio = 0.46;
+    const groundScreenYRatio = 0.68;
+    const x = (this.width * (0.5 - padScreenXRatio)) / ppm;
+    const y = (this.height * (groundScreenYRatio - 0.5)) / ppm;
+    return { x, y, ppm };
+  }
+
   resetToLaunchpad(): void {
-    this.x = 7.5;
-    this.y = 4.2;
-    this.pixelsPerMeter = Math.max(22, Math.min(38, this.width / 36));
+    const view = this.getLaunchpadView();
+    this.x = view.x;
+    this.y = view.y;
+    this.pixelsPerMeter = view.ppm;
   }
 
   update(snapshot: SimSnapshot, dt: number): void {
@@ -34,12 +46,10 @@ export class Camera2D {
     const lerp = 1 - Math.exp(-6.5 * safeDt);
 
     if (snapshot.phase === 'launchpad') {
-      const targetPpm = Math.max(22, Math.min(38, this.width / 36));
-      const targetX = 7.5;
-      const targetY = 4.2;
-      this.pixelsPerMeter += (targetPpm - this.pixelsPerMeter) * lerp;
-      this.x += (targetX - this.x) * lerp;
-      this.y += (targetY - this.y) * lerp;
+      const view = this.getLaunchpadView();
+      this.pixelsPerMeter += (view.ppm - this.pixelsPerMeter) * lerp;
+      this.x += (view.x - this.x) * lerp;
+      this.y += (view.y - this.y) * lerp;
       return;
     }
 

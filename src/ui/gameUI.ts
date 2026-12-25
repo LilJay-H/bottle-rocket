@@ -535,12 +535,19 @@ export class GameUI {
         chips.push(`口径 ${part.diameterMm}mm`);
         chips.push(`漏气 ${Math.round(part.leakLoss * 100)}%`);
         if (part.thrustBoost > 1) {
-          chips.push(`爆发 +${Math.round((part.thrustBoost - 1) * 100)}%`);
+          const label = part.thrustBoost >= 1.15 ? '爆发' : '推力';
+          chips.push(`${label} +${Math.round((part.thrustBoost - 1) * 100)}%`);
         }
         break;
       case 'avionics':
         if (part.hasPitchControl) chips.push('A/D 控姿');
         if (part.gyroDamping > 0) chips.push(`阻尼 ${part.gyroDamping}`);
+        if (part.activeTrimDragFactor < 1) {
+          chips.push(`配平减阻 -${Math.round((1 - part.activeTrimDragFactor) * 100)}%`);
+        }
+        if (part.glideArBonus > 1) {
+          chips.push(`滑翔增效 +${Math.round((part.glideArBonus - 1) * 100)}%`);
+        }
         if (part.hasStage2) chips.push('Space 二段滑翔');
         break;
     }

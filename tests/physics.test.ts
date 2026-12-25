@@ -1,5 +1,16 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BOTTLE_PARTS, DEFAULT_LOADOUT } from '../src/catalog';
+import {
+  ALL_PARTS,
+  BOTTLE_PARTS,
+  DEFAULT_LOADOUT,
+  DISTANCE_TIER_TITLES,
+  FAILURE_TITLES,
+  MILESTONES,
+  PARTS_BY_ID,
+  PHYSICS_CONSTANTS,
+} from '../src/catalog';
 import { evaluateLoadout, runHeadlessFlight } from '../src/physics';
 import type { HeadlessControlScript, Loadout } from '../src/types/contracts';
 
@@ -399,5 +410,228 @@ describe('Bottle Rocket Physics Kernel — U01..U07', () => {
     );
     expect(foamBuryRes.noseCrumpled).toBe(true);
     expect(foamBuryRes.events.some((e) => e.type === 'nose_crumple')).toBe(true);
+  });
+
+  it('M1.5 P1-2 regression: endgame safe 11 bar clears 550m even in -1.5 m/s headwind (<35s)', () => {
+    const endgameLoadout: Loadout = {
+      bottle: 'bottle_soda',
+      nose: 'nose_fairing',
+      fins: 'fins_plastic',
+      nozzle: 'nozzle_valve',
+      avionics: 'avionics_stage2',
+    };
+
+    const glideScript: HeadlessControlScript = (s) => {
+      const deployStage2 =
+        s.canDeployStage2 && !s.stageDeployed && s.vy <= 4.5 && s.vy >= -4.5;
+      let pitchInput: -1 | 0 | 1 = 0;
+      if (s.stageDeployed && !s.onGround) {
+        const targetAlphaRad = (6.5 * Math.PI) / 180;
+        const err = targetAlphaRad - s.alpha - 0.2 * s.omega;
+        if (err > 0.01) pitchInput = 1;
+        else if (err < -0.01) pitchInput = -1;
+      }
+      return { pitchInput, deployStage2 };
+    };
+
+    const resHeadwind = runHeadlessFlight(
+      endgameLoadout,
+      { angleDeg: 50, fillRatio: 0.35, targetPressureBar: 11.0 },
+      { windSpeed: -1.5, seed: 601, controlScript: glideScript }
+    );
+
+    console.log('[P1-2 headwind -1.5 m/s]', {
+      xFinal: +resHeadwind.xFinal.toFixed(2),
+      time: +resHeadwind.flightTime.toFixed(2),
+      perfect: resHeadwind.stageDeployPerfect,
+      finBroken: resHeadwind.finBroken,
+      title: resHeadwind.result.title,
+    });
+
+    expect(resHeadwind.burstOccurred).toBe(false);
+    expect(resHeadwind.finBroken).toBe(false);
+    expect(resHeadwind.stageDeployed).toBe(true);
+    expect(resHeadwind.stageDeployPerfect).toBe(true);
+    expect(resHeadwind.xFinal).toBeGreaterThan(550);
+    expect(resHeadwind.flightTime).toBeLessThan(35);
+    expect(resHeadwind.result.isFailure).toBe(false);
+  });
+
+  it('M1.5 P1-3 regression: avionics_gyro clearly outperforms avionics_servo & nozzle_narrow boosts smooth efficiency', () => {
+    const gliderCtrl: HeadlessControlScript = (s) => {
+      let pitchInput: -1 | 0 | 1 = 0;
+      if (!s.onGround && !s.finBroken && s.airTailDone && s.vy < 2) {
+        const err = (6.5 * Math.PI) / 180 - s.alpha - 0.2 * s.omega;
+        if (err > 0.01) pitchInput = 1;
+        else if (err < -0.01) pitchInput = -1;
+      }
+      return { pitchInput, deployStage2: false };
+    };
+
+    // 1. Glider build: gyro ($135, 24g) vs servo ($70, 24g)
+    const baseGlider: Loadout = {
+      bottle: 'bottle_cola',
+      nose: 'nose_foam',
+      fins: 'fins_balsa_glider',
+      nozzle: 'nozzle_narrow',
+      avionics: 'avionics_servo',
+    };
+    const servoGlider = runHeadlessFlight(
+      baseGlider,
+      { angleDeg: 50, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { windSpeed: 0, seed: 42, controlScript: gliderCtrl }
+    );
+    const gyroGlider = runHeadlessFlight(
+      { ...baseGlider, avionics: 'avionics_gyro' },
+      { angleDeg: 50, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { windSpeed: 0, seed: 42, controlScript: gliderCtrl }
+    );
+
+    // 2. Non-glider high-power build: gyro active trim drag reduction beats servo
+    const sodaServo = runHeadlessFlight(
+      {
+        bottle: 'bottle_soda',
+        nose: 'nose_fairing',
+        fins: 'fins_plastic',
+        nozzle: 'nozzle_valve',
+        avionics: 'avionics_servo',
+      },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 11.0 },
+      { windSpeed: 0, seed: 42 }
+    );
+    const sodaGyro = runHeadlessFlight(
+      {
+        bottle: 'bottle_soda',
+        nose: 'nose_fairing',
+        fins: 'fins_plastic',
+        nozzle: 'nozzle_valve',
+        avionics: 'avionics_gyro',
+      },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 11.0 },
+      { windSpeed: 0, seed: 42 }
+    );
+
+    // 3. nozzle_narrow ($70) beats nozzle_rubber ($35) on glider efficiency with lower peak Q on Cola
+    const rubberGlider = runHeadlessFlight(
+      { ...baseGlider, nozzle: 'nozzle_rubber', avionics: 'avionics_servo' },
+      { angleDeg: 50, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { windSpeed: 0, seed: 42, controlScript: gliderCtrl }
+    );
+    const colaCardboardRubber = runHeadlessFlight(
+      {
+        bottle: 'bottle_cola',
+        nose: 'nose_cardboard',
+        fins: 'fins_cardboard',
+        nozzle: 'nozzle_rubber',
+        avionics: 'avionics_none',
+      },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { windSpeed: 0, seed: 42 }
+    );
+    const colaCardboardNarrow = runHeadlessFlight(
+      {
+        bottle: 'bottle_cola',
+        nose: 'nose_cardboard',
+        fins: 'fins_cardboard',
+        nozzle: 'nozzle_narrow',
+        avionics: 'avionics_none',
+      },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { windSpeed: 0, seed: 42 }
+    );
+
+    console.log('[P1-3 gyro & narrow]', {
+      servoGliderX: +servoGlider.xFinal.toFixed(1),
+      gyroGliderX: +gyroGlider.xFinal.toFixed(1),
+      sodaServoX: +sodaServo.xFinal.toFixed(1),
+      sodaGyroX: +sodaGyro.xFinal.toFixed(1),
+      rubberGliderX: +rubberGlider.xFinal.toFixed(1),
+      narrowGliderX: +servoGlider.xFinal.toFixed(1),
+      rubberPeakQ: Math.round(colaCardboardRubber.peakQ),
+      narrowPeakQ: Math.round(colaCardboardNarrow.peakQ),
+    });
+
+    expect(PARTS_BY_ID.avionics_gyro.mass).toBeCloseTo(0.024, 4);
+    expect(PARTS_BY_ID.avionics_gyro.price).toBe(135);
+    expect(PARTS_BY_ID.nozzle_narrow.price).toBe(70);
+
+    expect(gyroGlider.finBroken).toBe(false);
+    expect(gyroGlider.flightTime).toBeLessThan(35);
+    expect(gyroGlider.xFinal).toBeGreaterThan(servoGlider.xFinal + 25);
+    expect(sodaGyro.xFinal).toBeGreaterThan(sodaServo.xFinal);
+
+    expect(servoGlider.xFinal).toBeGreaterThan(rubberGlider.xFinal + 5);
+    expect(colaCardboardNarrow.peakQ).toBeLessThan(colaCardboardRubber.peakQ);
+  });
+
+  it('M1.5 P2-1 regression: dual $20 (nose_cardboard 18g + fins_cardboard) clearly beats either single $20 part', () => {
+    const noseOnly = runHeadlessFlight(
+      { ...DEFAULT_LOADOUT, nose: 'nose_cardboard' },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 3.5 },
+      { windSpeed: 0, seed: 202 }
+    );
+    const finsOnly = runHeadlessFlight(
+      { ...DEFAULT_LOADOUT, fins: 'fins_cardboard' },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 3.5 },
+      { windSpeed: 0, seed: 202 }
+    );
+    const dual = runHeadlessFlight(
+      { ...DEFAULT_LOADOUT, nose: 'nose_cardboard', fins: 'fins_cardboard' },
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 3.5 },
+      { windSpeed: 0, seed: 202 }
+    );
+
+    console.log('[P2-1 dual $20]', {
+      noseOnlyX: +noseOnly.xFinal.toFixed(2),
+      finsOnlyX: +finsOnly.xFinal.toFixed(2),
+      dualX: +dual.xFinal.toFixed(2),
+    });
+
+    expect(PARTS_BY_ID.nose_cardboard.mass).toBeCloseTo(0.018, 4);
+    expect(dual.xFinal).toBeGreaterThan(noseOnly.xFinal + 8);
+    expect(dual.xFinal).toBeGreaterThan(finsOnly.xFinal + 2);
+  });
+
+  it('M1.5 P2-2 & P2-3 regression: pure JSON catalogs load cleanly and descriptions match values', () => {
+    const catalogDir = join(process.cwd(), 'src', 'catalog');
+    const rawConstants = JSON.parse(
+      readFileSync(join(catalogDir, 'constants.json'), 'utf-8')
+    );
+    const rawParts = JSON.parse(
+      readFileSync(join(catalogDir, 'parts.json'), 'utf-8')
+    );
+    const rawMilestones = JSON.parse(
+      readFileSync(join(catalogDir, 'milestones.json'), 'utf-8')
+    );
+    const rawTitles = JSON.parse(
+      readFileSync(join(catalogDir, 'titles.json'), 'utf-8')
+    );
+
+    expect(PHYSICS_CONSTANTS.PHYSICS_HZ).toBe(rawConstants.PHYSICS_HZ);
+    expect(PHYSICS_CONSTANTS.FIXED_DT).toBeCloseTo(1 / rawConstants.PHYSICS_HZ, 12);
+    expect(ALL_PARTS.length).toBe(20);
+    expect(
+      rawParts.bottles.length +
+        rawParts.noses.length +
+        rawParts.fins.length +
+        rawParts.nozzles.length +
+        rawParts.avionics.length
+    ).toBe(20);
+    expect(MILESTONES.length).toBe(6);
+    expect(rawMilestones.length).toBe(6);
+    expect(Object.keys(FAILURE_TITLES).length).toBe(7);
+    expect(Object.keys(rawTitles.failureTitles).length).toBe(7);
+    expect(DISTANCE_TIER_TITLES.length).toBe(7);
+    expect(PARTS_BY_ID.fins_none.slot === 'fins' && PARTS_BY_ID.fins_none.qBreak).toBe(
+      Number.POSITIVE_INFINITY
+    );
+
+    // P2-2 copy alignment checks
+    expect(PARTS_BY_ID.fins_cardboard.description).toContain('260 Pa');
+    expect(PARTS_BY_ID.fins_cardboard.description).not.toContain('380 Pa');
+    expect(PARTS_BY_ID.nozzle_valve.description).toContain('+20%');
+    expect(PARTS_BY_ID.nozzle_valve.description).not.toContain('+12%');
+    expect(PARTS_BY_ID.nose_cardboard.description).toContain('18g');
+    expect(PARTS_BY_ID.avionics_gyro.description).toContain('24g');
   });
 });

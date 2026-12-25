@@ -9,341 +9,186 @@ import type {
   PartSlot,
   ResolvedLoadout,
 } from '../types/contracts';
+import rawParts from './parts.json';
 
-export const BOTTLE_PARTS: readonly BottlePart[] = [
-  {
-    id: 'bottle_mineral',
-    slot: 'bottle',
-    name: '普通矿泉水瓶',
-    price: 0,
-    mass: 0.04,
-    volumeL: 0.5,
-    lengthM: 0.24,
-    diameterM: 0.065,
-    pSafeBar: 3.5,
-    pBurstBar: 4.8,
-    cd0: 0.32,
-    waterRange: [0.08, 0.72],
-    anchors: { nose: 0.92, fin: 0.08, nozzle: 0.02, avionics: 0.62 },
-    canSplit: false,
-    description: '随手捡来的 0.5L 矿泉水瓶，皮薄耐压低，但轻巧易上手。',
-  },
-  {
-    id: 'bottle_cola',
-    slot: 'bottle',
-    name: '可乐厚壁大瓶',
-    price: 40,
-    mass: 0.065,
-    volumeL: 1.5,
-    lengthM: 0.33,
-    diameterM: 0.09,
-    pSafeBar: 6.5,
-    pBurstBar: 8.5,
-    cd0: 0.3,
-    waterRange: [0.08, 0.74],
-    anchors: { nose: 0.92, fin: 0.08, nozzle: 0.02, avionics: 0.62 },
-    canSplit: false,
-    description: '1.5L 碳酸饮料厚壁 PET 瓶，耐压翻倍，推力足以撕裂纸板尾翼。',
-  },
-  {
-    id: 'bottle_double',
-    slot: 'bottle',
-    name: '胶带双联长瓶',
-    price: 110,
-    mass: 0.11,
-    volumeL: 2.5,
-    lengthM: 0.52,
-    diameterM: 0.088,
-    pSafeBar: 7.2,
-    pBurstBar: 9.0,
-    cd0: 0.27,
-    waterRange: [0.06, 0.8],
-    anchors: { nose: 0.94, fin: 0.07, nozzle: 0.02, avionics: 0.62 },
-    canSplit: true,
-    description: '2.5L 双瓶胶带拼装长身，大容量修长气动；超压红区有腰斩风险。',
-  },
-  {
-    id: 'bottle_soda',
-    slot: 'bottle',
-    name: '苏打高压改装舱',
-    price: 240,
-    mass: 0.165,
-    volumeL: 2.2,
-    lengthM: 0.38,
-    diameterM: 0.1,
-    pSafeBar: 11.0,
-    pBurstBar: 13.5,
-    cd0: 0.24,
-    waterRange: [0.08, 0.74],
-    anchors: { nose: 0.92, fin: 0.08, nozzle: 0.02, avionics: 0.62 },
-    canSplit: false,
-    description: '2.2L 一体高压苏打水舱，11 bar 安全气压直指 550m 信号塔。',
-  },
-];
+type RawPartsCatalog = typeof rawParts;
 
-export const NOSE_PARTS: readonly NosePart[] = [
-  {
-    id: 'nose_none',
-    slot: 'nose',
-    name: '无头锥（裸瓶底）',
-    price: 0,
-    mass: 0.0,
-    cdMod: 0.45,
-    copShift: 0.06,
-    fragile: false,
-    description: '平钝瓶底直接撞空气，阻力巨大且压心靠前，极易翻滚。',
-  },
-  {
-    id: 'nose_cardboard',
-    slot: 'nose',
-    name: '卡纸卷筒 + 橡皮泥',
-    price: 20,
-    mass: 0.032,
-    cdMod: -0.15,
-    copShift: 0.0,
-    fragile: false,
-    description: '卡纸卷出尖头再塞一坨橡皮泥，重心瞬间前移，便宜管用。',
-  },
-  {
-    id: 'nose_foam',
-    slot: 'nose',
-    name: '削尖泡沫球 + 铝箔',
-    price: 80,
-    mass: 0.018,
-    cdMod: -0.28,
-    copShift: -0.01,
-    fragile: true,
-    description: '轻质低阻的铝箔泡沫尖锥，扎地时会炸成漫天雪花（纯视觉）。',
-  },
-  {
-    id: 'nose_fairing',
-    slot: 'nose',
-    name: '流线型整流罩（配铅坠）',
-    price: 190,
-    mass: 0.045,
-    cdMod: -0.36,
-    copShift: -0.02,
-    fragile: false,
-    description: '顶级流线型头锥加精密配重，极低阻力与稳固前重心。',
-  },
-];
+function assertFiniteNumber(val: unknown, label: string): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) {
+    throw new Error(`Invalid numeric field ${label} in parts.json`);
+  }
+  return val;
+}
 
-export const FINS_PARTS: readonly FinsPart[] = [
-  {
-    id: 'fins_none',
-    slot: 'fins',
-    name: '无尾翼',
-    price: 0,
-    mass: 0.0,
-    areaFin: 0.0,
-    areaWing: 0.0,
-    qBreak: Number.POSITIVE_INFINITY,
-    arEff: 3.0,
-    description: '没有任何稳定面，全靠祈祷气动不翻车。',
-  },
-  {
-    id: 'fins_cardboard',
-    slot: 'fins',
-    name: '瓦楞纸板三尾翼',
-    price: 20,
-    mass: 0.016,
-    areaFin: 0.012,
-    areaWing: 0.006,
-    qBreak: 260,
-    arEff: 3.0,
-    description: '快递纸箱剪出的三尾翼，立刻解决打转，但高速会被扯断（380 Pa）。',
-  },
-  {
-    id: 'fins_plastic',
-    slot: 'fins',
-    name: '塑料文件夹四尾翼',
-    price: 75,
-    mass: 0.022,
-    areaFin: 0.016,
-    areaWing: 0.01,
-    qBreak: 1800,
-    arEff: 3.2,
-    description: '坚韧 PP 文件夹四尾翼，抗高速动压 1800 Pa，高爆发必备。',
-  },
-  {
-    id: 'fins_balsa_glider',
-    slot: 'fins',
-    name: '轻木宽展滑翔翼',
-    price: 175,
-    mass: 0.038,
-    areaFin: 0.015,
-    areaWing: 0.095,
-    qBreak: 1100,
-    arEff: 4.2,
-    description: '轻木手打滑翔主翼，推力结束后可借升力远距滑翔（耐压 1100 Pa）。',
-  },
-];
+function loadBottles(items: RawPartsCatalog['bottles']): readonly BottlePart[] {
+  return Object.freeze(
+    items.map((item) => {
+      if (item.slot !== 'bottle') {
+        throw new Error(`Bottle part ${item.id} has invalid slot ${item.slot}`);
+      }
+      if (item.waterRange.length !== 2) {
+        throw new Error(`Bottle part ${item.id} must have 2-element waterRange`);
+      }
+      assertFiniteNumber(item.mass, `${item.id}.mass`);
+      assertFiniteNumber(item.volumeL, `${item.id}.volumeL`);
+      assertFiniteNumber(item.pSafeBar, `${item.id}.pSafeBar`);
+      assertFiniteNumber(item.pBurstBar, `${item.id}.pBurstBar`);
+      if (item.pBurstBar <= item.pSafeBar) {
+        throw new Error(`Bottle part ${item.id}: pBurstBar must exceed pSafeBar`);
+      }
+      return Object.freeze({
+        ...item,
+        slot: 'bottle' as const,
+        waterRange: [item.waterRange[0], item.waterRange[1]] as const,
+        anchors: Object.freeze({ ...item.anchors }),
+      });
+    })
+  );
+}
 
-export const NOZZLE_PARTS: readonly NozzlePart[] = [
-  {
-    id: 'nozzle_tape',
-    slot: 'nozzle',
-    name: '胶带缠绕土法口',
-    price: 0,
-    mass: 0.008,
-    diameterMm: 12,
-    leakLoss: 0.18,
-    thrustBoost: 1.0,
-    description: '电工胶带硬缠的粗喷口，漏气 18% 且喷射短促。',
-  },
-  {
-    id: 'nozzle_rubber',
-    slot: 'nozzle',
-    name: '橡胶塞标准喷嘴',
-    price: 35,
-    mass: 0.014,
-    diameterMm: 10,
-    leakLoss: 0.04,
-    thrustBoost: 1.0,
-    description: '紧实实验室橡胶塞，气密良好、推力均衡的全能选择。',
-  },
-  {
-    id: 'nozzle_narrow',
-    slot: 'nozzle',
-    name: '收口高压喷嘴',
-    price: 105,
-    mass: 0.02,
-    diameterMm: 7,
-    leakLoss: 0.02,
-    thrustBoost: 1.0,
-    description: '7mm 收口细喷嘴，推力更持久平顺、降低峰值动压保护轻翼。',
-  },
-  {
-    id: 'nozzle_valve',
-    slot: 'nozzle',
-    name: '快拆高压气门阀',
-    price: 210,
-    mass: 0.028,
-    diameterMm: 9,
-    leakLoss: 0.0,
-    thrustBoost: 1.2,
-    description: '零漏气 +12% 瞬时爆发力，极高动压需搭配塑料翼或收口控制。',
-  },
-];
+function loadNoses(items: RawPartsCatalog['noses']): readonly NosePart[] {
+  return Object.freeze(
+    items.map((item) => {
+      if (item.slot !== 'nose') {
+        throw new Error(`Nose part ${item.id} has invalid slot ${item.slot}`);
+      }
+      assertFiniteNumber(item.mass, `${item.id}.mass`);
+      assertFiniteNumber(item.cdMod, `${item.id}.cdMod`);
+      assertFiniteNumber(item.copShift, `${item.id}.copShift`);
+      return Object.freeze({
+        ...item,
+        slot: 'nose' as const,
+      });
+    })
+  );
+}
 
-export const AVIONICS_PARTS: readonly AvionicsPart[] = [
-  {
-    id: 'avionics_none',
-    slot: 'avionics',
-    name: '无控制器',
-    price: 0,
-    mass: 0.0,
-    hasPitchControl: false,
-    hasStage2: false,
-    ctrlTorqueBase: 0,
-    ctrlTorqueQ: 0,
-    gyroDamping: 0,
-    stage2AreaWing: 0,
-    stage2AreaCap: 0,
-    stage2ArEff: 0,
-    stage2ArEffPerfect: 0,
-    description: '纯粹抛物线物理飞行，脱手听天由命。',
-  },
-  {
-    id: 'avionics_servo',
-    slot: 'avionics',
-    name: '简易气动舵机',
-    price: 70,
-    mass: 0.024,
-    hasPitchControl: true,
-    hasStage2: false,
-    ctrlTorqueBase: 0,
-    ctrlTorqueQ: 0.00045,
-    gyroDamping: 0,
-    stage2AreaWing: 0,
-    stage2AreaCap: 0,
-    stage2ArEff: 0,
-    stage2ArEffPerfect: 0,
-    description: 'A/D 气动俯仰控姿，空速越高舵效越明显。',
-  },
-  {
-    id: 'avionics_gyro',
-    slot: 'avionics',
-    name: '拆机陀螺仪 + 主动舵',
-    price: 165,
-    mass: 0.034,
-    hasPitchControl: true,
-    hasStage2: false,
-    ctrlTorqueBase: 0.08,
-    ctrlTorqueQ: 0.0005,
-    gyroDamping: 0.35,
-    stage2AreaWing: 0,
-    stage2AreaCap: 0,
-    stage2ArEff: 0,
-    stage2ArEffPerfect: 0,
-    description: 'A/D 全速可控并自带 0.35 阻尼增稳，过顶点拉平极丝滑。',
-  },
-  {
-    id: 'avionics_stage2',
-    slot: 'avionics',
-    name: '二段展开滑翔套件',
-    price: 290,
-    mass: 0.046,
-    hasPitchControl: true,
-    hasStage2: true,
-    ctrlTorqueBase: 0.06,
-    ctrlTorqueQ: 0.0005,
-    gyroDamping: 0.25,
-    stage2AreaWing: 0.036,
-    stage2AreaCap: 0.06,
-    stage2ArEff: 6.2,
-    stage2ArEffPerfect: 7.2,
-    description: '推力结束且 t>=0.6s 后按 Space 展开折叠滑翔翼，顶点展开触发 Perfect Deploy！',
-  },
-];
+function loadFins(items: RawPartsCatalog['fins']): readonly FinsPart[] {
+  return Object.freeze(
+    items.map((item) => {
+      if (item.slot !== 'fins') {
+        throw new Error(`Fins part ${item.id} has invalid slot ${item.slot}`);
+      }
+      assertFiniteNumber(item.mass, `${item.id}.mass`);
+      assertFiniteNumber(item.areaFin, `${item.id}.areaFin`);
+      assertFiniteNumber(item.areaWing, `${item.id}.areaWing`);
+      assertFiniteNumber(item.arEff, `${item.id}.arEff`);
+      const qBreak =
+        item.qBreak === null
+          ? Number.POSITIVE_INFINITY
+          : assertFiniteNumber(item.qBreak, `${item.id}.qBreak`);
+      return Object.freeze({
+        ...item,
+        slot: 'fins' as const,
+        qBreak,
+      });
+    })
+  );
+}
 
-export const ALL_PARTS: readonly AnyPart[] = [
+function loadNozzles(items: RawPartsCatalog['nozzles']): readonly NozzlePart[] {
+  return Object.freeze(
+    items.map((item) => {
+      if (item.slot !== 'nozzle') {
+        throw new Error(`Nozzle part ${item.id} has invalid slot ${item.slot}`);
+      }
+      assertFiniteNumber(item.mass, `${item.id}.mass`);
+      assertFiniteNumber(item.diameterMm, `${item.id}.diameterMm`);
+      assertFiniteNumber(item.leakLoss, `${item.id}.leakLoss`);
+      assertFiniteNumber(item.thrustBoost, `${item.id}.thrustBoost`);
+      return Object.freeze({
+        ...item,
+        slot: 'nozzle' as const,
+      });
+    })
+  );
+}
+
+function loadAvionics(items: RawPartsCatalog['avionics']): readonly AvionicsPart[] {
+  return Object.freeze(
+    items.map((item) => {
+      if (item.slot !== 'avionics') {
+        throw new Error(`Avionics part ${item.id} has invalid slot ${item.slot}`);
+      }
+      assertFiniteNumber(item.mass, `${item.id}.mass`);
+      assertFiniteNumber(item.ctrlTorqueBase, `${item.id}.ctrlTorqueBase`);
+      assertFiniteNumber(item.ctrlTorqueQ, `${item.id}.ctrlTorqueQ`);
+      assertFiniteNumber(item.gyroDamping, `${item.id}.gyroDamping`);
+      assertFiniteNumber(item.activeTrimDragFactor, `${item.id}.activeTrimDragFactor`);
+      assertFiniteNumber(item.glideArBonus, `${item.id}.glideArBonus`);
+      return Object.freeze({
+        ...item,
+        slot: 'avionics' as const,
+      });
+    })
+  );
+}
+
+export const BOTTLE_PARTS: readonly BottlePart[] = loadBottles(rawParts.bottles);
+export const NOSE_PARTS: readonly NosePart[] = loadNoses(rawParts.noses);
+export const FINS_PARTS: readonly FinsPart[] = loadFins(rawParts.fins);
+export const NOZZLE_PARTS: readonly NozzlePart[] = loadNozzles(rawParts.nozzles);
+export const AVIONICS_PARTS: readonly AvionicsPart[] = loadAvionics(rawParts.avionics);
+
+export const ALL_PARTS: readonly AnyPart[] = Object.freeze([
   ...BOTTLE_PARTS,
   ...NOSE_PARTS,
   ...FINS_PARTS,
   ...NOZZLE_PARTS,
   ...AVIONICS_PARTS,
-];
+]);
 
-export const PARTS_BY_ID: Readonly<Record<string, AnyPart>> = Object.fromEntries(
-  ALL_PARTS.map((p) => [p.id, p])
-);
+function buildPartsById(parts: readonly AnyPart[]): Readonly<Record<string, AnyPart>> {
+  const map: Record<string, AnyPart> = {};
+  for (const part of parts) {
+    if (map[part.id]) {
+      throw new Error(`Duplicate part id "${part.id}" in parts.json`);
+    }
+    if (part.price < 0 || part.mass < 0) {
+      throw new Error(`Negative price or mass on part "${part.id}" in parts.json`);
+    }
+    map[part.id] = part;
+  }
+  return Object.freeze(map);
+}
 
-export const PARTS_BY_SLOT: Readonly<Record<PartSlot, readonly AnyPart[]>> = {
+export const PARTS_BY_ID: Readonly<Record<string, AnyPart>> = buildPartsById(ALL_PARTS);
+
+export const PARTS_BY_SLOT: Readonly<Record<PartSlot, readonly AnyPart[]>> = Object.freeze({
   bottle: BOTTLE_PARTS,
   nose: NOSE_PARTS,
   fins: FINS_PARTS,
   nozzle: NOZZLE_PARTS,
   avionics: AVIONICS_PARTS,
-};
+});
 
-export const SLOT_LABELS: Readonly<Record<PartSlot, string>> = {
-  bottle: '压力瓶身',
-  nose: '头锥配重',
-  fins: '尾翼滑翔',
-  nozzle: '喷嘴阀门',
-  avionics: '空中操控',
-};
+export const SLOT_LABELS: Readonly<Record<PartSlot, string>> = Object.freeze({
+  bottle: rawParts.slotLabels.bottle,
+  nose: rawParts.slotLabels.nose,
+  fins: rawParts.slotLabels.fins,
+  nozzle: rawParts.slotLabels.nozzle,
+  avionics: rawParts.slotLabels.avionics,
+});
 
-export const SLOT_ORDER: readonly PartSlot[] = [
-  'bottle',
-  'nose',
-  'fins',
-  'nozzle',
-  'avionics',
-];
+export const SLOT_ORDER: readonly PartSlot[] = Object.freeze(
+  rawParts.slotOrder.map((s) => s as PartSlot)
+);
 
-export const DEFAULT_LOADOUT: Readonly<Loadout> = {
-  bottle: 'bottle_mineral',
-  nose: 'nose_none',
-  fins: 'fins_none',
-  nozzle: 'nozzle_tape',
-  avionics: 'avionics_none',
-};
+export const DEFAULT_LOADOUT: Readonly<Loadout> = Object.freeze({
+  ...rawParts.defaultLoadout,
+});
 
-export const FREE_PART_IDS: readonly string[] = ALL_PARTS.filter(
-  (p) => p.price === 0
-).map((p) => p.id);
+// Validate default loadout references exist
+for (const slot of SLOT_ORDER) {
+  const id = DEFAULT_LOADOUT[slot];
+  if (!PARTS_BY_ID[id] || PARTS_BY_ID[id].slot !== slot) {
+    throw new Error(`Invalid defaultLoadout entry for slot "${slot}": "${id}"`);
+  }
+}
+
+export const FREE_PART_IDS: readonly string[] = Object.freeze(
+  ALL_PARTS.filter((p) => p.price === 0).map((p) => p.id)
+);
 
 export function resolveLoadout(loadout: Loadout): ResolvedLoadout {
   const bottle = (PARTS_BY_ID[loadout.bottle] ?? BOTTLE_PARTS[0]) as BottlePart;

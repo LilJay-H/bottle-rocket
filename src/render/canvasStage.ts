@@ -89,6 +89,8 @@ export class CanvasStage {
 
   render(snapshot: SimSnapshot, dt: number): void {
     this.animTime += dt;
+    const { width, height } = this.resize();
+
     if (this.lastPhase !== snapshot.phase) {
       if (snapshot.phase === 'launchpad') {
         this.effects.reset();
@@ -101,7 +103,6 @@ export class CanvasStage {
       this.effects.consumeEvents(snapshot.frameEvents);
     }
 
-    const { width, height } = this.resize();
     this.camera.update(snapshot, dt);
     this.effects.update(snapshot, dt);
 
