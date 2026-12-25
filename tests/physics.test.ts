@@ -42,6 +42,20 @@ import type {
 } from '../src/types/contracts';
 
 describe('Bottle Rocket Physics Kernel — U01..U07', () => {
+  it('A and D apply opposite torques at the same flight state', () => {
+    function omega(pitchInput: -1 | 0 | 1) {
+      const { state } = initFlight(
+        { ...DEFAULT_LOADOUT, avionics: 'avionics_stage2' },
+        { angleDeg: 45, fillRatio: 0.33, targetPressureBar: 3.5 },
+        { windSpeed: 0, seed: 101 }
+      );
+      stepPhysics(state, { pitchInput, deployStage2: false }, PHYSICS_CONSTANTS.FIXED_DT);
+      return state.omega;
+    }
+    expect(omega(1)).toBeGreaterThan(omega(0));
+    expect(omega(-1)).toBeLessThan(omega(0));
+  });
+
   it('U01: bare starter loadout tumbles and falls short of 25m', () => {
     const evalWet = evaluateLoadout(DEFAULT_LOADOUT, 0.33);
     const evalDry = evaluateLoadout(DEFAULT_LOADOUT, 0);

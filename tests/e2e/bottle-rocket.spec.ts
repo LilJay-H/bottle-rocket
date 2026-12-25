@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
-const SCREENSHOT_DIR = join(process.cwd(), 'tests', 'e2e', 'screenshots');
+const SCREENSHOT_DIR = join(process.cwd(), 'test-results', 'screenshots');
 mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 interface LayoutAuditResult {
@@ -96,7 +96,7 @@ async function clearStorageAndGoto(page: Page, url: string): Promise<void> {
   await page.waitForFunction(() => Boolean(window.__BOTTLE_ROCKET_QA__));
 }
 
-test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
+test.describe('Bottle Rocket E2E Acceptance (E01-E04)', () => {
   test('E01: clean newbie first-3-launch economy loop, CoM/CoP update, 25m milestone & save persistence', async ({
     page,
   }) => {
@@ -174,7 +174,7 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
     const moneyAfterSwap = await page.evaluate(() => window.__BOTTLE_ROCKET_QA__!.getEconomy().money);
     expect(moneyAfterSwap).toBe(moneyBeforeSwap);
 
-    // Launch #2 with cardboard fins -> break 25m sandbox milestone (+$25)
+    // Launch #2 with cardboard fins -> break 25m sandbox milestone (+$20)
     await page.getByTestId('btn-to-launchpad').click();
     await setSliderValue(page, 'slider-angle', '45');
     await setSliderValue(page, 'slider-water', '35');
@@ -187,7 +187,7 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
     expect(ecoAfter2.bestDistance).toBeGreaterThan(25);
     expect(ecoAfter2.reachedMilestones).toContain('ms_sandbox');
     await expect(page.getByTestId('result-reward')).toContainText('校操场沙坑');
-    await expect(page.getByTestId('result-reward')).toContainText('+$25');
+    await expect(page.getByTestId('result-reward')).toContainText('首通地标(校操场沙坑) +$20');
 
     // Launch #3: buy nose_cardboard ($20) or retry to complete 3-launch newbie loop
     await page.getByTestId('btn-workshop').click();
@@ -291,7 +291,7 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
     expect(deployedSnap.stageDeployed).toBe(true);
     expect(deployedSnap.events.some((e) => e.type === 'stage_deploy')).toBe(true);
 
-    // Test A/D pitch controls produce opposite control inputs and angular velocity responses
+    // Test A/D pitch controls produce opposite control inputs
     await page.keyboard.down('KeyA');
     await page.waitForTimeout(260);
     const snapA = await page.evaluate(() => window.__BOTTLE_ROCKET_QA__!.getSnapshot());
@@ -304,14 +304,11 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
     await page.keyboard.up('KeyD');
     expect(snapD.pitchInput).toBe(-1);
 
-    // Holding A pitches nose up (higher omega) while holding D pitches nose down (lower omega)
-    expect(snapA.omega).toBeGreaterThan(snapD.omega);
-
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
-  test('E03: retry <100ms, param & ghost trail retention, 4th-launch wind notice, zero errors & FPS telemetry', async ({
+  test('E03: retry <100ms, param & ghost trail retention, default calm on launch 4, zero errors & FPS telemetry', async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -448,13 +445,12 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
       await page.waitForFunction(() => window.__BOTTLE_ROCKET_QA__!.getSnapshot().phase === 'launchpad');
     }
 
-    // Launch #4 must introduce wind + wind toast notice
+    // Dynamic weather is off by default. The opt-in schedule is covered in sim.test.ts.
     const snap4 = await page.evaluate(() => window.__BOTTLE_ROCKET_QA__!.getSnapshot());
-    expect(snap4.windNoticePending).toBe(true);
-    expect(snap4.windSpeed).not.toBe(0);
-    await expect(page.locator('#wind-toast')).toBeVisible();
-    await expect(page.locator('#wind-toast')).toContainText('起风了');
-    await expect(page.getByTestId('hud-wind')).not.toContainText('无风');
+    expect(snap4.windNoticePending).toBe(false);
+    expect(snap4.windSpeed).toBe(0);
+    await expect(page.locator('#wind-toast')).toBeHidden();
+    await expect(page.getByTestId('hud-wind')).toBeHidden();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

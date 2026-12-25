@@ -62,7 +62,7 @@ describe('Simulation Controller, Economy, Wind Rules & Storage', () => {
     expect(ctrl.equipPart('fins_cardboard')).toBe(true);
     expect(ctrl.getEconomy().money).toBe(moneyBeforeSwitch);
 
-    // Launch #2 with cardboard fins -> breaks 25m sandbox milestone (+$25)
+    // Launch #2 with cardboard fins -> breaks 25m sandbox milestone (+$20)
     ctrl.goToLaunchpad();
     ctrl.setAngle(45);
     ctrl.setFillRatio(0.35);

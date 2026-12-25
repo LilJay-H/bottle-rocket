@@ -9,9 +9,10 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:sim": "tsx tests/sim/monteCarlo.ts",
+    "test:sim": "tsx tests/sim-newbie.ts",
     "test:e2e": "playwright test",
-    "check:architecture": "node scripts/check-architecture.mjs"
+    "check:architecture": "node scripts/check-architecture.mjs",
+    "lab": "node scripts/lab.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
