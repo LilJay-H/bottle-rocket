@@ -123,7 +123,6 @@ export class GameUI {
   private readonly pressureTipEl: HTMLElement;
   private readonly pressureFillEl: HTMLElement;
   private readonly pressureSafeMarkEl: HTMLElement;
-  private readonly pumpBtn: HTMLButtonElement;
   private readonly launchBtn: HTMLButtonElement;
 
   // Result modal refs
@@ -257,7 +256,6 @@ export class GameUI {
             </div>
 
             <div class="launchpad-actions">
-              <button class="btn" data-testid="btn-pump" id="btn-pump" type="button">打气 [P]</button>
               <button class="btn btn-primary" data-testid="btn-launch" id="btn-launch" type="button">点火发射 [Space]</button>
             </div>
           </div>
@@ -334,7 +332,6 @@ export class GameUI {
     this.pressureTipEl = q('pressure-tip');
     this.pressureFillEl = q('pressure-fill');
     this.pressureSafeMarkEl = q('pressure-safe-mark');
-    this.pumpBtn = q<HTMLButtonElement>('btn-pump');
     this.launchBtn = q<HTMLButtonElement>('btn-launch');
 
     this.resultOverlayEl = q('result-overlay');
@@ -404,18 +401,18 @@ export class GameUI {
       ?.addEventListener('click', () => this.actions.resetSave());
 
     this.angleSlider.addEventListener('input', () => {
+      this.stage.camera.returnToLaunchpad();
       this.actions.setAngle(Number(this.angleSlider.value));
     });
     this.waterSlider.addEventListener('input', () => {
+      this.stage.camera.returnToLaunchpad();
       this.actions.setFillRatio(Number(this.waterSlider.value) / 100);
     });
     this.pressureSlider.addEventListener('input', () => {
+      this.stage.camera.returnToLaunchpad();
       this.actions.setTargetPressure(Number(this.pressureSlider.value));
     });
 
-    this.pumpBtn.addEventListener('click', () => {
-      this.actions.pumpOnce();
-    });
     this.launchBtn.addEventListener('click', () => this.actions.startLaunch(false));
     this.skipLandingBtn.addEventListener('click', () => this.actions.skipLanding());
 
@@ -433,6 +430,7 @@ export class GameUI {
         }
       } else if (e.code === 'KeyP') {
         if (!e.repeat) {
+          this.stage.camera.returnToLaunchpad();
           this.actions.pumpOnce();
         }
       } else if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
@@ -762,7 +760,6 @@ export class GameUI {
         this.pressureTipEl.className = 'slider-tip good';
       }
 
-      this.pumpBtn.disabled = snapshot.isQuickPumping;
       this.launchBtn.disabled = snapshot.isQuickPumping;
       this.launchBtn.textContent = snapshot.isQuickPumping
         ? '快速增压中...'

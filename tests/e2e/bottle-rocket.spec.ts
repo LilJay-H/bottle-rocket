@@ -532,7 +532,6 @@ test.describe('Bottle Rocket M1 E2E Acceptance (E01-E04)', () => {
         '[data-testid="hud-wind"]',
         '#btn-top-workshop',
         '#launchpad-deck',
-        '[data-testid="btn-pump"]',
         '[data-testid="btn-launch"]',
       ]);
       console.log(`[E04 AUDIT launchpad ${vp.tag}]`, JSON.stringify(padAudit));

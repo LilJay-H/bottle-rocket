@@ -2,6 +2,7 @@ import { PadControls } from './padControls';
 import type { GameActions, SimSnapshot } from '../types/contracts';
 import { Camera2D } from './camera2d';
 import { EffectsManager } from './effectsManager';
+import { MinimapRenderer } from './minimapRenderer';
 import { RocketRenderer } from './rocketRenderer';
 import { WorldRenderer } from './worldRenderer';
 
@@ -14,6 +15,7 @@ export class CanvasStage {
   readonly worldRenderer = new WorldRenderer();
   readonly rocketRenderer = new RocketRenderer();
   readonly effects = new EffectsManager();
+  readonly minimap = new MinimapRenderer();
 
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -26,7 +28,7 @@ export class CanvasStage {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Failed to acquire 2D canvas context');
     this.ctx = ctx;
-    this.pad = new PadControls(canvas, actions);
+    this.pad = new PadControls(canvas, actions, this.camera, this.minimap);
   }
 
   resize(): { width: number; height: number } {
@@ -49,7 +51,10 @@ export class CanvasStage {
 
   render(snapshot: SimSnapshot, dt: number): void {
     const onPad = snapshot.phase === 'launchpad';
-    if (!onPad) this.pad.cancel();
+    if (!onPad) {
+      this.pad.cancel();
+      this.minimap.hide(true);
+    }
     this.animTime += dt;
     const { width, height } = this.resize();
 
@@ -57,6 +62,7 @@ export class CanvasStage {
       if (snapshot.phase === 'launchpad') {
         this.effects.reset();
         this.camera.resetToLaunchpad();
+        this.minimap.hide(true);
       }
       this.lastPhase = snapshot.phase;
     }
@@ -65,8 +71,16 @@ export class CanvasStage {
       this.effects.consumeEvents(snapshot.frameEvents);
     }
 
+    if (onPad && snapshot.isQuickPumping) {
+      this.minimap.hide(false);
+    }
+
     this.camera.update(snapshot, dt);
     this.effects.update(snapshot, dt);
+    if (onPad) {
+      this.pad.tickPanHold(dt);
+      this.minimap.update(dt, this.pad.isPanningOrMinimap(), this.camera, width);
+    }
 
     const shake = this.effects.getShakeOffset(this.animTime);
 
@@ -98,7 +112,7 @@ export class CanvasStage {
       // Minimum visual size so rocket remains clearly readable when zoomed out at 550m
       const minScale = 46 / bottle.lengthM;
       const scalePxPerM = onPad
-        ? this.pad.setup(snapshot, pos, padGround, this.camera.pixelsPerMeter, height)
+        ? this.pad.setup(snapshot, pos, padGround, this.camera.pixelsPerMeter, width, height)
         : Math.max(minScale, this.camera.pixelsPerMeter * 2.4);
 
       this.ctx.save();
@@ -134,5 +148,16 @@ export class CanvasStage {
     this.effects.draw(this.ctx, this.camera, width);
 
     this.ctx.restore();
+
+    // Screen-space top-right translucent minimap (unaffected by shake/pan)
+    if (onPad) {
+      this.minimap.draw(this.ctx, this.camera, snapshot, width, this.pad.isMinimapActive());
+    }
+
+    // Lightweight read-only telemetry attributes on canvas for deterministic QA checks
+    this.canvas.dataset.camX = this.camera.x.toFixed(2);
+    this.canvas.dataset.camY = this.camera.y.toFixed(2);
+    this.canvas.dataset.freePan = this.camera.freePanActive ? '1' : '0';
+    this.canvas.dataset.minimapOpacity = this.minimap.opacity.toFixed(2);
   }
 }

@@ -1,5 +1,6 @@
 import type { GameActions, SimSnapshot } from '../types/contracts';
-import type { ScreenPoint } from './camera2d';
+import type { Camera2D, ScreenPoint } from './camera2d';
+import type { MinimapRenderer } from './minimapRenderer';
 
 const INK = '#1E293B';
 const MUTED = '#475569';
@@ -17,7 +18,20 @@ const GAUGE_START_ANG = (150 * Math.PI) / 180; // 7 o'clock
 const GAUGE_SWEEP_ANG = (240 * Math.PI) / 180; // 240 deg clockwise to 5 o'clock
 const GAUGE_END_ANG = GAUGE_START_ANG + GAUGE_SWEEP_ANG;
 
-type DragKind = 'water' | 'angle' | 'pressure';
+type DragKind = 'water' | 'angle' | 'pressure' | 'pan' | 'minimap';
+
+interface DragState {
+  id: number;
+  kind: DragKind;
+  offset: number;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  vxMs: number;
+  vyMs: number;
+  movedPx: number;
+  miniOffsetX: number;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -28,19 +42,22 @@ export class PadControls {
   private origin: ScreenPoint = { x: 0, y: 0 };
   private padGround: ScreenPoint = { x: 0, y: 0 };
   private padLengthPx = 74;
+  private viewportWidth = 1280;
   private viewportHeight = 720;
 
   private hoverKind: DragKind | null = null;
-  private drag?: { id: number; kind: DragKind; offset: number };
+  private drag?: DragState;
+  private lastBlankTap = { time: 0, x: 0, y: 0 };
 
-  constructor(private canvas: HTMLCanvasElement, private actions: GameActions) {
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private actions: GameActions,
+    private camera: Camera2D,
+    private minimap: MinimapRenderer
+  ) {
     canvas.addEventListener('pointerdown', (e) => this.down(e));
     canvas.addEventListener('pointermove', (e) => this.move(e));
-    const release = (e: PointerEvent) => {
-      if (this.drag?.id !== e.pointerId) return;
-      this.drag = undefined;
-      this.updateCursor();
-    };
+    const release = (e: PointerEvent) => this.up(e);
     canvas.addEventListener('pointerup', release);
     canvas.addEventListener('pointercancel', release);
     canvas.addEventListener('lostpointercapture', release);
@@ -50,6 +67,8 @@ export class PadControls {
         this.updateCursor();
       }
     });
+    canvas.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
+    canvas.addEventListener('dblclick', (e) => this.onDblClick(e));
     window.addEventListener('blur', () => this.cancel());
   }
 
@@ -60,9 +79,33 @@ export class PadControls {
     this.updateCursor();
   }
 
+  isPanningOrMinimap(): boolean {
+    return this.drag?.kind === 'pan' || this.drag?.kind === 'minimap';
+  }
+
+  isMinimapActive(): boolean {
+    return this.drag?.kind === 'minimap' || this.hoverKind === 'minimap';
+  }
+
+  tickPanHold(dt: number): void {
+    const s = this.snapshot;
+    if (!s || this.drag?.kind !== 'pan') return;
+    const pad = this.camera.getLaunchpadView();
+    const movedFromPadPx = Math.hypot(
+      (this.camera.x - pad.x) * this.camera.pixelsPerMeter,
+      (this.camera.y - pad.y) * this.camera.pixelsPerMeter
+    );
+    // Holding & dragging map counts toward the 1s minimap reveal threshold
+    if (this.drag.movedPx > 4) {
+      this.minimap.recordPanMotion(dt, 0, movedFromPadPx, this.viewportWidth);
+    }
+  }
+
   private updateCursor(): void {
     if (this.drag) {
       this.canvas.style.cursor = 'grabbing';
+    } else if (this.hoverKind === 'minimap') {
+      this.canvas.style.cursor = 'pointer';
     } else if (this.hoverKind) {
       this.canvas.style.cursor = 'grab';
     } else {
@@ -90,7 +133,7 @@ export class PadControls {
     };
   }
 
-  private pointerCoords(e: PointerEvent) {
+  private pointerCoords(e: PointerEvent | MouseEvent) {
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -112,8 +155,13 @@ export class PadControls {
     return { span, surface, radius };
   }
 
-  private hitTest(e: PointerEvent, s: SimSnapshot): DragKind | null {
+  private hitTestControl(e: PointerEvent | MouseEvent, s: SimSnapshot): DragKind | null {
     const { sx, sy, x, y, along, across } = this.pointerCoords(e);
+
+    // 0. Top-right minimap (only when visible)
+    if (this.minimap.contains(sx, sy, this.viewportWidth)) {
+      return 'minimap';
+    }
 
     // 1. Underground pressure gauge (dial + paper tag below)
     const gc = this.getGaugeCenter();
@@ -171,7 +219,6 @@ export class PadControls {
       if (rel <= GAUGE_SWEEP_ANG) {
         t = rel / GAUGE_SWEEP_ANG;
       } else {
-        // Dead-zone at the bottom 120 deg: snap to nearest end (0 or 1)
         const deadMid = GAUGE_SWEEP_ANG + (Math.PI * 2 - GAUGE_SWEEP_ANG) * 0.5;
         t = rel < deadMid ? 1 : 0;
       }
@@ -188,29 +235,6 @@ export class PadControls {
     this.actions.setTargetPressure(rounded);
   }
 
-  private down(e: PointerEvent): void {
-    const s = this.snapshot;
-    if (!s || this.drag || e.button !== 0) return;
-    const hit = this.hitTest(e, s);
-    if (!hit) return;
-
-    const { sx, sy, along } = this.pointerCoords(e);
-    if (hit === 'water') {
-      const { surface } = this.geometry(s);
-      this.drag = { id: e.pointerId, kind: 'water', offset: along - surface };
-    } else if (hit === 'angle') {
-      this.drag = { id: e.pointerId, kind: 'angle', offset: 0 };
-      this.applyAngleFromPointer(e);
-    } else if (hit === 'pressure') {
-      this.drag = { id: e.pointerId, kind: 'pressure', offset: 0 };
-      this.applyPressureFromPointer(sx, sy, s);
-    }
-
-    this.hoverKind = hit;
-    this.canvas.setPointerCapture(e.pointerId);
-    this.updateCursor();
-  }
-
   private applyAngleFromPointer(e: PointerEvent): void {
     const { x, y } = this.pointerCoords(e);
     const deg = Math.round(
@@ -219,12 +243,101 @@ export class PadControls {
     this.actions.setAngle(clamp(deg, 15, 85));
   }
 
+  private down(e: PointerEvent): void {
+    const s = this.snapshot;
+    if (!s || s.phase !== 'launchpad' || s.isQuickPumping || this.drag || e.button !== 0) {
+      return;
+    }
+
+    const { sx, sy, along } = this.pointerCoords(e);
+    const hit = this.hitTestControl(e, s);
+    const now = performance.now();
+
+    if (hit === 'minimap') {
+      this.minimap.keepAlive();
+      const vbox = this.minimap.getViewportBoxRect(this.viewportWidth, this.camera, s);
+      const insideBox =
+        sx >= vbox.x && sx <= vbox.x + vbox.w && sy >= vbox.y && sy <= vbox.y + vbox.h;
+      const worldPt = this.minimap.screenToWorld(sx, sy, this.viewportWidth, this.camera, s);
+      const miniOffsetX = insideBox ? worldPt.x - this.camera.x : 0;
+      if (!insideBox) {
+        this.camera.jumpToWorld(worldPt.x, worldPt.y, s);
+      }
+      this.drag = {
+        id: e.pointerId,
+        kind: 'minimap',
+        offset: 0,
+        lastX: sx,
+        lastY: sy,
+        lastTime: now,
+        vxMs: 0,
+        vyMs: 0,
+        movedPx: 0,
+        miniOffsetX,
+      };
+    } else if (hit === 'water' || hit === 'angle' || hit === 'pressure') {
+      // Interacting with bottle/aim/pressure auto-returns camera to launchpad
+      if (this.camera.isPannedAway()) {
+        this.camera.returnToLaunchpad();
+        this.minimap.hide(false);
+      }
+      const offset = hit === 'water' ? along - this.geometry(s).surface : 0;
+      this.drag = {
+        id: e.pointerId,
+        kind: hit,
+        offset,
+        lastX: sx,
+        lastY: sy,
+        lastTime: now,
+        vxMs: 0,
+        vyMs: 0,
+        movedPx: 0,
+        miniOffsetX: 0,
+      };
+      if (hit === 'angle') {
+        this.applyAngleFromPointer(e);
+      } else if (hit === 'pressure') {
+        this.applyPressureFromPointer(sx, sy, s);
+      }
+    } else {
+      // Blank space: check rapid double-tap or start free map pan
+      const dtTap = now - this.lastBlankTap.time;
+      const distTap = Math.hypot(sx - this.lastBlankTap.x, sy - this.lastBlankTap.y);
+      if (dtTap < 320 && distTap < 16) {
+        this.lastBlankTap = { time: 0, x: 0, y: 0 };
+        this.camera.returnToLaunchpad();
+        this.minimap.hide(false);
+        return;
+      }
+      this.lastBlankTap = { time: now, x: sx, y: sy };
+
+      // Stop any ongoing inertia on fresh grab
+      this.camera.setPanVelocity(0, 0);
+      this.drag = {
+        id: e.pointerId,
+        kind: 'pan',
+        offset: 0,
+        lastX: sx,
+        lastY: sy,
+        lastTime: now,
+        vxMs: 0,
+        vyMs: 0,
+        movedPx: 0,
+        miniOffsetX: 0,
+      };
+    }
+
+    this.hoverKind = this.drag.kind;
+    this.canvas.setPointerCapture(e.pointerId);
+    this.updateCursor();
+  }
+
   private move(e: PointerEvent): void {
     const s = this.snapshot;
-    if (!s) return;
+    if (!s || s.phase !== 'launchpad' || s.isQuickPumping) return;
 
     if (!this.drag) {
-      const nextHover = this.hitTest(e, s);
+      const nextHover = this.hitTestControl(e, s);
       if (nextHover !== this.hoverKind) {
         this.hoverKind = nextHover;
         this.updateCursor();
@@ -234,18 +347,108 @@ export class PadControls {
 
     if (this.drag.id !== e.pointerId) return;
 
-    if (this.drag.kind === 'angle') {
+    const { sx, sy, along } = this.pointerCoords(e);
+    const now = performance.now();
+
+    if (this.drag.kind === 'pan') {
+      const dx = sx - this.drag.lastX;
+      const dy = sy - this.drag.lastY;
+      const dt = Math.max(0.004, (now - this.drag.lastTime) / 1000);
+      const stepPx = Math.hypot(dx, dy);
+
+      if (stepPx > 0.1) {
+        this.camera.panByScreenDelta(dx, dy, s);
+        const ppm = Math.max(1, this.camera.pixelsPerMeter);
+        const instVx = -(dx / ppm) / dt;
+        const instVy = (dy / ppm) / dt;
+        this.drag.vxMs = this.drag.vxMs * 0.45 + instVx * 0.55;
+        this.drag.vyMs = this.drag.vyMs * 0.45 + instVy * 0.55;
+        this.drag.movedPx += stepPx;
+
+        const pad = this.camera.getLaunchpadView();
+        const movedFromPadPx = Math.hypot(
+          (this.camera.x - pad.x) * ppm,
+          (this.camera.y - pad.y) * ppm
+        );
+        this.minimap.recordPanMotion(dt, stepPx, movedFromPadPx, this.viewportWidth);
+      }
+
+      this.drag.lastX = sx;
+      this.drag.lastY = sy;
+      this.drag.lastTime = now;
+    } else if (this.drag.kind === 'minimap') {
+      this.minimap.keepAlive();
+      const worldPt = this.minimap.screenToWorld(sx, sy, this.viewportWidth, this.camera, s);
+      this.camera.jumpToWorld(worldPt.x - this.drag.miniOffsetX, worldPt.y, s);
+    } else if (this.drag.kind === 'angle') {
       this.applyAngleFromPointer(e);
     } else if (this.drag.kind === 'water') {
-      const { along } = this.pointerCoords(e);
       const { span, surface } = this.geometry(s);
       const ratio =
         s.launchParams.fillRatio + (along - this.drag.offset - surface) / Math.max(1, span);
       this.actions.setFillRatio(clamp(Math.round(ratio * 100) / 100, 0, 0.8));
     } else if (this.drag.kind === 'pressure') {
-      const { sx, sy } = this.pointerCoords(e);
       this.applyPressureFromPointer(sx, sy, s);
     }
+  }
+
+  private up(e: PointerEvent): void {
+    if (this.drag?.id !== e.pointerId) return;
+    const ended = this.drag;
+    this.drag = undefined;
+
+    if (ended.kind === 'pan' && ended.movedPx > 4) {
+      const staleMs = performance.now() - ended.lastTime;
+      if (staleMs < 90) {
+        this.camera.setPanVelocity(ended.vxMs, ended.vyMs);
+      } else {
+        this.camera.setPanVelocity(0, 0);
+      }
+      // Prevent accidental double-tap trigger after a real drag
+      this.lastBlankTap = { time: 0, x: 0, y: 0 };
+    }
+
+    this.updateCursor();
+  }
+
+  private onDblClick(e: MouseEvent): void {
+    const s = this.snapshot;
+    if (!s || s.phase !== 'launchpad' || s.isQuickPumping) return;
+    const hit = this.hitTestControl(e, s);
+    if (!hit) {
+      this.camera.returnToLaunchpad();
+      this.minimap.hide(false);
+    }
+  }
+
+  private onWheel(e: WheelEvent): void {
+    const s = this.snapshot;
+    if (!s || s.phase !== 'launchpad' || s.isQuickPumping) return;
+    e.preventDefault();
+
+    // Support both trackpad horizontal swipe (deltaX) and standard mouse wheel horizontal pan
+    const hasX = Math.abs(e.deltaX) > 0.5;
+    const hasY = Math.abs(e.deltaY) > 0.5;
+    const panScreenDx = hasX ? -e.deltaX : -e.deltaY;
+    const panScreenDy = hasX && hasY ? -e.deltaY * 0.55 : 0;
+
+    if (Math.abs(panScreenDx) < 0.2 && Math.abs(panScreenDy) < 0.2) return;
+
+    this.camera.panByScreenDelta(panScreenDx * 0.85, panScreenDy * 0.85, s);
+    const ppm = Math.max(1, this.camera.pixelsPerMeter);
+    this.camera.addPanImpulse((-panScreenDx * 1.4) / ppm, (panScreenDy * 1.1) / ppm, s);
+
+    const pad = this.camera.getLaunchpadView();
+    const movedFromPadPx = Math.hypot(
+      (this.camera.x - pad.x) * ppm,
+      (this.camera.y - pad.y) * ppm
+    );
+    this.minimap.recordPanMotion(
+      0.22,
+      Math.hypot(panScreenDx, panScreenDy),
+      movedFromPadPx,
+      this.viewportWidth
+    );
   }
 
   setup(
@@ -253,10 +456,12 @@ export class PadControls {
     origin: ScreenPoint,
     padGround: ScreenPoint,
     ppm: number,
+    viewportWidth: number,
     viewportHeight: number
   ): number {
     this.origin = origin;
     this.padGround = padGround;
+    this.viewportWidth = viewportWidth;
     this.viewportHeight = viewportHeight;
     // Shrink bottle on launchpad to ~2.5m ruler width
     this.padLengthPx = Math.max(64, Math.min(92, ppm * 2.5));
@@ -307,13 +512,7 @@ export class PadControls {
       ctx.lineWidth = 1.8;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.roundRect(
-        -12,
-        -(radius + 13),
-        24,
-        (radius + 13) * 2,
-        6
-      );
+      ctx.roundRect(-12, -(radius + 13), 24, (radius + 13) * 2, 6);
       ctx.stroke();
     }
     ctx.restore();
