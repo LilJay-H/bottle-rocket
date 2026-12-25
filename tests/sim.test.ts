@@ -1,3 +1,4 @@
+import gameplay from '../src/catalog/gameplay.json';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -81,7 +82,10 @@ describe('Simulation Controller, Economy, Wind Rules & Storage', () => {
     expect(reloaded.getEconomy().reachedMilestones).toContain('ms_sandbox');
   });
 
-  it('enforces wind schedule: calm for first 3 launches, wind notice on 4th, reroll every 3 valid flights', () => {
+  it('enforces wind schedule: calm for first 3 launches, wind notice on 4th, reroll every 3 valid flights', ({ onTestFinished }) => {
+    const previous = gameplay.dynamicEnvironment;
+    gameplay.dynamicEnvironment = true;
+    onTestFinished(() => { gameplay.dynamicEnvironment = previous; });
     const storage = createMemoryStorage();
     const ctrl = new GameController({ storage, seed: 777 });
 
@@ -206,7 +210,10 @@ describe('Simulation Controller, Economy, Wind Rules & Storage', () => {
     }
   });
 
-  it('enforces v1.5 weather generator rules: calm window 0, drizzle HWM>=60m gate & anti-SL valid experiment window', () => {
+  it('enforces v1.5 weather generator rules: calm window 0, drizzle HWM>=60m gate & anti-SL valid experiment window', ({ onTestFinished }) => {
+    const previous = gameplay.dynamicEnvironment;
+    gameplay.dynamicEnvironment = true;
+    onTestFinished(() => { gameplay.dynamicEnvironment = previous; });
     const w0 = generateWeatherProfile(999, 0, 0);
     expect(w0.kind).toBe('standard_calm');
     expect(w0.tempC).toBe(15);

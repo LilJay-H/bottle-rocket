@@ -1,3 +1,4 @@
+import gameplay from '../catalog/gameplay.json';
 import { PHYSICS_CONSTANTS, WEATHER_PRESETS } from '../catalog';
 import type { DynamicWeatherKind } from '../catalog';
 import { RNG_DOMAIN_WEATHER, createRng, deriveStreamSeed } from '../physics/rng';
@@ -178,6 +179,8 @@ export function generateWeatherProfile(
   hwmM: number,
   override?: WeatherProfileOverride
 ): WeatherProfile {
+  // Explicit QA scenarios remain reproducible even with gameplay weather disabled.
+  if (!gameplay.dynamicEnvironment && !override) return createStandardCalmWeather();
   const requestedKind = override?.kind ?? override?.preset;
 
   if (windowIndex <= 0 && (!requestedKind || requestedKind === 'standard_calm')) {

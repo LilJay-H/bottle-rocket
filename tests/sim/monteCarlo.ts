@@ -1,3 +1,4 @@
+import gameplay from '../../src/catalog/gameplay.json';
 import {
   ALL_PARTS,
   BOTTLE_PARTS,
@@ -527,7 +528,7 @@ function simulateCareer(strategy: StrategyId, seed: number): CareerSummary {
     }
 
     // Wind scheduling rule matching GameController
-    if (launchCount >= C.FREE_CALM_FLIGHTS && !windIntroduced) {
+    if (gameplay.dynamicEnvironment && launchCount >= C.FREE_CALM_FLIGHTS && !windIntroduced) {
       windIntroduced = true;
       currentWindSpeed = rollNewWind(rng, true);
     }

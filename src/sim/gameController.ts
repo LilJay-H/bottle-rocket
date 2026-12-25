@@ -1,3 +1,4 @@
+import gameplay from '../catalog/gameplay.json';
 import {
   DEFAULT_DIY_CONFIG,
   PARTS_BY_ID,
@@ -264,7 +265,7 @@ export class GameController implements GameActions {
 
   private prepareLaunchpadWind(): void {
     if (
-      this.overrides.windSpeed === null &&
+      gameplay.dynamicEnvironment && this.overrides.windSpeed === null &&
       this.saveData.launchCount >= C.FREE_CALM_FLIGHTS &&
       !this.saveData.windIntroduced
     ) {
@@ -899,7 +900,7 @@ export class GameController implements GameActions {
       xFinal: f.x,
     });
     if (
-      this.overrides.windSpeed === null &&
+      gameplay.dynamicEnvironment && this.overrides.windSpeed === null &&
       this.saveData.windIntroduced &&
       validWeatherExp
     ) {
@@ -1033,11 +1034,11 @@ export class GameController implements GameActions {
   // --- Read-only Snapshots & QA Bridge ---
 
   getEconomy(): EconomyState {
-    const inCalmPeriod = this.saveData.launchCount < C.FREE_CALM_FLIGHTS;
+    const inCalmPeriod = !gameplay.dynamicEnvironment || this.saveData.launchCount < C.FREE_CALM_FLIGHTS;
     const weatherWindowIndex = inCalmPeriod
       ? 0
       : Math.max(1, this.saveData.weatherWindowIndex);
-    const weatherWindowRemaining = inCalmPeriod
+    const weatherWindowRemaining = !gameplay.dynamicEnvironment ? 0 : inCalmPeriod
       ? C.FREE_CALM_FLIGHTS - this.saveData.launchCount
       : Math.max(
           1,
@@ -1052,7 +1053,7 @@ export class GameController implements GameActions {
       reachedMilestones: [...this.saveData.reachedMilestones],
       launchCount: this.saveData.launchCount,
       validFlightCount: this.saveData.validFlightCount,
-      windIntroduced: this.saveData.windIntroduced,
+      windIntroduced: gameplay.dynamicEnvironment && this.saveData.windIntroduced,
       lastResult: this.lastResult,
       claimedDiscoveries: [...this.saveData.claimedDiscoveries],
       weatherWindowIndex,

@@ -1,3 +1,4 @@
+import gameplay from '../catalog/gameplay.json';
 import { computeExperimentSignature } from '../notebook';
 import { MILESTONES, PHYSICS_CONSTANTS, resolveLoadout } from '../catalog';
 import type {
@@ -270,7 +271,7 @@ export function initFlight(
   const params = sanitizeLaunchParams(loadout, rawParams, baked.pBurstEffBar);
 
   // Isolated flight RNG stream
-  const flightSeed = deriveStreamSeed(seed, RNG_DOMAIN_FLIGHT, 0);
+  const flightSeed = deriveStreamSeed(gameplay.dynamicEnvironment ? seed : gameplay.repeatableFlightSeed, RNG_DOMAIN_FLIGHT, 0);
   const rng = createRng(flightSeed);
   const burstRoll =
     options.burstRoll !== undefined && options.burstRoll !== null

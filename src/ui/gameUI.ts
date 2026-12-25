@@ -1,3 +1,4 @@
+import gameplay from '../catalog/gameplay.json';
 import {
   DISCOVERIES, PROPELLANTS, DIY_BOUNDS,
   PARTS_BY_SLOT,
@@ -263,6 +264,8 @@ export class GameUI {
     this.hudDistanceEl = q('hud-distance');
     this.hudAltitudeEl = q('hud-altitude');
     this.hudWindEl = q('hud-wind');
+    this.hudWindEl.classList.toggle('hidden', !gameplay.dynamicEnvironment);
+    this.msProgressEl.classList.toggle('hidden', !gameplay.dynamicEnvironment);
     this.hudMoneyEl = q('hud-money');
     this.windToastEl = q('wind-toast');
     this.launchpadDeckEl = q('launchpad-deck');
