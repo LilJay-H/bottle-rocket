@@ -14,6 +14,8 @@ const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' 
 const main = (...args) => git(root, ...args);
 const lab = (...args) => git(dir, ...args);
 const clean = cwd => requireThat(!git(cwd, 'status', '--porcelain'), 'Commit or save changes first: ' + cwd);
+// npm 12 rejects the user-level allow list when inherited as a CLI override.
+delete process.env.npm_config_allow_scripts;
 const npm = (cwd, ...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, stdio: 'inherit' });
 function gate(cwd) {
   npm(cwd, 'run', 'build');
@@ -31,7 +33,7 @@ if (action === 'start') {
   const info = { base, keep, gitDir: lab('rev-parse', '--absolute-git-dir') };
   writeFileSync(record, JSON.stringify(info));
   console.log(dir, base, keep);
-  npm(dir, 'ci', '--prefer-offline', '--no-audit', '--no-fund');
+  npm(dir, 'ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund');
   gate(dir);
   requireThat(lab('rev-parse', 'HEAD') === base, 'Baseline moved');
   writeFileSync(record, JSON.stringify({ ...info, green: true }));
