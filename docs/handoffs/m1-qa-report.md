@@ -3,7 +3,7 @@
 - **验收日期**：2026-12-25
 - **验收基线 Commit**：`ec5857d` (`feat(m0-m1): scaffold project, freeze contracts, pure 2D physics kernel, whitebox playable MVP & U01-U07 tests`)
 - **验收角色**：`试玩官+QA`（独立验收，未修改 `src/` 下任何业务源码，`git diff -- src/` 为空）
-- **参考基准**：`docs/GDD_v1.0.md`、`docs/WORKFLOW.md`、`AGENTS.md`（注：基线 Commit `ec5857d` 未附带 `docs/handoffs/m1-tech-release.md`，已记入 P2 流程项）
+- **参考基准**：`docs/GDD_v1.0.md`、`docs/WORKFLOW.md`、`AGENTS.md`、`docs/handoffs/m1-tech-release.md`（注：经核实 `m1-tech-release.md` 已由制作人+策划落盘在主工作区，因未提交进 `ec5857d` 故当前子 worktree 未见，已读取主工作区版本核对一致）
 
 ---
 
@@ -146,10 +146,10 @@
    - **预期 vs 实际**：`fins_cardboard` 描述写「高速会被扯断（380 Pa）」，而代码 `qBreak=260` 且同卡片芯片显示「耐压 260Pa」；`nozzle_valve` 描述写「+12% 瞬时爆发力」，而代码 `thrustBoost=1.2` 且同卡片芯片显示「爆发 +20%」。两者亦偏离 `docs/GDD_v1.0.md` §4 原表数值。
    - **建议责任人**：`技术主程` + `制作人+策划`（对齐代码数值、卡片文案与 GDD 文档）。
 
-6. **`[P2-3]` 静态数据未抽离为纯 JSON & 缺失 `docs/handoffs/m1-tech-release.md`**
-   - **复现参数**：检查 `src/catalog/*.ts` 与 `docs/handoffs/` 目录（Commit `ec5857d`）。
-   - **预期 vs 实际**：按 `AGENTS.md` §3 及 `docs/STATE.md` 收口检查项，20 部件/里程碑/称号/物理常数应抽为纯 JSON 数据文件，且 M1 提测应落盘 `docs/handoffs/m1-tech-release.md`。
-   - **建议责任人**：`技术主程`（M1 收口或 M2 前置完成 JSON 化并补齐提测记录）。
+6. **`[P2-3]` 静态数据尚未抽离为纯 JSON（`src/catalog/*.ts` 仍为 TS 对象）**
+   - **复现参数**：检查 `src/catalog/*.ts`（Commit `ec5857d`）；另注：`docs/handoffs/m1-tech-release.md` 经核实已存在于主工作区未提交状态（未打入 `ec5857d`，建议合并收口时一并提交入库）。
+   - **预期 vs 实际**：按 `AGENTS.md` §3 及 `docs/STATE.md` 收口检查项，20 部件/里程碑/称号/物理常数应抽离为纯 JSON 数据文件（`src/catalog/*.json` 或 `data/*.json`），当前 M1 初版仍为 TS 对象。
+   - **建议责任人**：`技术主程`（M1 收口或 M2 前置完成 JSON 化，主工作区未提交的 `m1-tech-release.md` 随收口提交）。
 
 7. **`[P2-4]` 红区赌徒派高风险低回报（爆瓶率 32.0%，通关率仅 34.4%）**
    - **复现参数**：`npm run test:sim` 中 500 局红区赌徒派模拟。
