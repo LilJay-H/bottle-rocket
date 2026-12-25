@@ -16,7 +16,10 @@ const lab = (...args) => git(dir, ...args);
 const clean = cwd => requireThat(!git(cwd, 'status', '--porcelain'), 'Commit or save changes first: ' + cwd);
 // npm 12 rejects the user-level allow list when inherited as a CLI override.
 delete process.env.npm_config_allow_scripts;
-const npm = (cwd, ...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, stdio: 'inherit' });
+const npmExecPath = process.env.npm_execpath;
+requireThat(Boolean(npmExecPath), 'Run via "npm run lab -- <action> <name>" (npm_execpath is not set)');
+const npm = (cwd, ...args) => execFileSync(process.execPath, [npmExecPath, ...args], { cwd, stdio: 'inherit' });
+const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
 function gate(cwd) {
   npm(cwd, 'run', 'build');
   npm(cwd, 'test');
@@ -39,7 +42,7 @@ if (action === 'start') {
   writeFileSync(record, JSON.stringify({ ...info, green: true }));
 } else {
   const { base, keep: invariant, green, gitDir } = JSON.parse(readFileSync(record, 'utf8'));
-  requireThat(realpathSync(dir) === dir && lab('rev-parse', '--absolute-git-dir') === gitDir &&
+  requireThat(samePath(realpathSync(dir), dir) && samePath(lab('rev-parse', '--absolute-git-dir'), gitDir) &&
     lab('branch', '--show-current') === branch, 'Wrong worktree');
   clean(dir);
   const sha = lab('rev-parse', 'HEAD');
