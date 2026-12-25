@@ -3,21 +3,27 @@
 > **唯一状态总线**：所有 Bot 与临时 Workers 从这里读取当前最新阶段、有效产物指针与下一步动作。每次里程碑切换由 `制作人+策划` 或当轮交付方更新。
 
 - **最后更新**：2026-12-25
-- **当前阶段**：`Phase 1 (M0 契约冻结 + M1 物理白盒开发中)`
-- **当前负责人**：`技术主程`（已派发 Worker 执行 M0+M1，主创追踪于 Item #2）
+- **当前阶段**：`Track A (M1.5) 已收口 → 准备进入 Sprint v1.5-A Slice 0~3（落地 v1.5 核心玩法）`
+- **当前负责人**：`技术主程`（主线开发，Item #2）；`试玩官+QA`（待命接力 v1.5 1500 局蒙特卡洛门禁与实机验收）；`美术与手感`（待 v1.5-A 复测拍板后统一注入完整手账风与 Web Audio）
+- **最新稳定基线 Commit**：`main` @ `e319473`（Track A M1.5 全量收口：P1-1~3 & P2-1~3 清零、纯 JSON 化、4 项验收全绿）
 
 ## 核心真相源指针（SSOT）
 - 原始想法：`idea.md`
-- 策划定稿：`docs/GDD_v1.0.md`
-- 协作协议：`docs/WORKFLOW.md`（已含 Filesystem Bus、Human Fun Gate、蒙特卡洛模拟与 JSON 化规则）
+- 策划基线（M1）：`docs/GDD_v1.0.md`
+- **v1.5 定稿规格（老板已拍板执行）**：`docs/design/GDD_v1.5_proposal.md`
+- **v1.5 系统拆分架构指南**：`docs/design/v1.5-system-decomposition.md`
+- **Track A (M1.5) 提测单**：`docs/handoffs/m1.5-tech-release.md`（P1=0, P2=0, 1500 局零废件告警, E01–E04 全绿）
+- 协作协议：`docs/WORKFLOW.md`（v1.1：Filesystem Bus + Human Fun Gate + 蒙特卡洛）
 - 仓库铁律：`AGENTS.md`
-- 提测与验收归档目录：`docs/handoffs/`（待 M1 交付写入首份提测单）
 
 ## 里程碑进度
-- [x] **Phase 0：立项定盘 + 4-Bot Round 1 评审 → 定稿 `GDD v1.0` & `WORKFLOW.md`**
-- [ ] **Phase 1 (M0+M1)**：`技术主程` 交付脚手架、`contracts.ts`、2D 物理核、可玩白盒、Vitest `U01–U07` 全绿（进行中）
-  - *收口检查项*：确认 20 部件/经济/里程碑静态数据为纯 JSON（如 M1 为 TS 对象，则在 M1 收口/M2 前置无痛抽为纯 JSON）
-- [ ] **Phase 1.5 (M1 QA 冒烟 + 蒙特卡洛 1000 局体检)**：`试玩官+QA` 跑通白盒零 P0 验收 + 500~1000 局玩家成长曲线模拟 → 报告落盘 `docs/handoffs/m1-qa-report.md`
-- [ ] **Gate：Human Fun Gate（老板 3 分钟白盒试玩拍板）**：确认核心发射与翻车底子好玩，零沉没成本决策是否微调物理/循环
-- [ ] **Phase 2 (M2 视觉手账风 + 喜剧 Juice + Web Audio)**：`美术与手感` 接管 `src/render/`、`src/audio/`、`src/ui/` 样式
-- [ ] **Phase 3 (M3 集成复验 → MVP v1.0 交付)**：`试玩官+QA` 全量 `E01–E04` + 4 界面截图回归零 P0 → 交付老板试玩
+- [x] **Phase 0 & 1 & 1.5**：GDD v1.0 → M0+M1 白盒（`ec5857d`）→ 1500 局蒙特卡洛 + Playwright E01–E04 零 P0（`c24e52f`）
+- [x] **Track B（v1.5 三大新系统设计 Swarm & 老板拍板）**：`docs/design/GDD_v1.5_proposal.md` 已获老板批准执行（Item #5 已完结）
+- [x] **Track A（M1.5 现有系统优化与纯 JSON 化，`e319473`）**：`P1-1`（1280×720/1440×900 发射台零遮挡）、`P1-2`（`-1.5 m/s` 逆风 `559.7m`，稳健派 P50=`16`）、`P1-3`（陀螺仪与收口嘴重塑，20 部件零废件告警）、`P2-1`（`18g` 卡纸头锥双 `$20` 齐装优于单装）、`P2-2`（文案与芯片对齐）、`P2-3`（`src/catalog/*.json` 纯 JSON 化）全部验收通过，详见 `docs/handoffs/m1.5-tech-release.md`。
+- [ ] **Sprint v1.5-A（待启动，负责人：`技术主程`，Item #2）**：
+  - **Slice 0**：冻结 v1.5 `contracts.ts` + 修复 `AIR_TAIL_TAU` 面积守恒与 Zero-GC（Track A 已完成收口）
+  - **Slice 1**：`src/weather/` 真实气象子系统（2 常驻×3 互斥对称 + 反 SL 窗口 + `U11–U14`）
+  - **Slice 2**：`src/diy/` 修饰器管线（`BakedRocketSpec`）+ 分批解锁 DIY 改装与 5 种工质（`U08–U10`）
+  - **Slice 3**：`src/economy/` 反刷钱科研经济（零重复奖 + 阶梯整数差分 HWM + T1~T3 课题 + 100% 无损置换）+ `src/notebook/` Pin 三线对照手账 + `SaveData v1→v2` 迁移 + 白盒接线
+- [ ] **Phase v1.5-QA**：`试玩官+QA` 跑通 1,500 局新蒙特卡洛门禁（0% 经济卡死、$0/min 挂机、多流派涌现）+ Playwright 验收 → 老板 3 分钟复测拍板
+- [ ] **Sprint M2+M3**：`美术与手感` 一次性注入完整手账风 20 部件、雨天纸板下垂、热气流柱、泡泡/可乐喷泉、手账红印章与 Web Audio 合成音效 → QA 终验零 P0 正式交付！
