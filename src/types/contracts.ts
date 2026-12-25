@@ -437,6 +437,7 @@ export interface DiscoveryDef {
 }
 
 export interface FlightTelemetryDigest {
+  readonly deltaBestM: number;
   readonly xFinal: number;
   readonly peakAltitude: number;
   readonly peakSpeed: number;
@@ -468,6 +469,39 @@ export interface PinnedExperiment {
   readonly trail: readonly TrajectoryPoint[];
 }
 
+export interface DiyUnlockState {
+  readonly ballast: boolean; // HWM >= 0
+  readonly tape: boolean; // HWM >= 0
+  readonly waterproof: boolean; // HWM >= 0
+  readonly nozzleBore: boolean; // HWM >= 25
+  readonly propellant: boolean; // HWM >= 25
+  readonly finTrim: boolean; // HWM >= 60 (finScale + wingIncDeg + trimDeg)
+  readonly launchRail: boolean; // HWM >= 60
+}
+
+export type WaterBucket = 'low' | 'mid' | 'high';
+
+export interface PinComparisonResult {
+  readonly sameShopLoadout: boolean;
+  readonly changedVars: readonly string[];
+  readonly deltaDistanceM: number;
+  readonly deltaPeakQPa: number;
+  readonly summaryText: string;
+}
+
+export interface NotebookEntry {
+  readonly id: string;
+  readonly launchNo: number;
+  readonly signature: string;
+  readonly weatherKind: WeatherKind;
+  readonly propellantId: PropellantId;
+  readonly xFinal: number;
+  readonly peakAltitude: number;
+  readonly peakQ: number;
+  readonly title: string;
+  readonly isFailure: boolean;
+}
+
 export interface SaveDataV2 {
   schemaVersion: 2;
   money: number;
@@ -487,6 +521,8 @@ export interface SaveDataV2 {
   weatherWindowIndex: number;
   weatherValidFlightsInWindow: number;
   pinnedExperiment: PinnedExperiment | null;
+  waterBuckets: WaterBucket[];
+  recentNotebook: NotebookEntry[];
 }
 
 export interface LoadoutEvaluation {
@@ -550,6 +586,8 @@ export interface RunResult {
   readonly newMilestones: readonly MilestoneDef[];
   readonly rewardBreakdown: RewardBreakdown;
   readonly events: readonly GameEvent[];
+  readonly digest?: FlightTelemetryDigest;
+  readonly pinComparison?: PinComparisonResult | null;
 }
 
 export interface EconomyState {
@@ -642,13 +680,18 @@ export interface SimSnapshot {
 
   // v1.5 optional incremental fields (100% M1 backward compatible)
   readonly diy?: Readonly<DiyConfig>;
+  readonly diyUnlocks?: DiyUnlockState;
   readonly weather?: Readonly<WeatherProfile>;
   readonly nextWeatherHint?: WeatherKind;
   readonly wetness?: number;
   readonly localWindX?: number;
   readonly localWindY?: number;
   readonly inThermal?: boolean;
+  readonly effectivePressureBar?: number;
   readonly pinnedExperiment?: PinnedExperiment | null;
+  readonly canPinLastFlight?: boolean;
+  readonly waterBuckets?: readonly WaterBucket[];
+  readonly recentNotebook?: readonly NotebookEntry[];
 }
 
 export interface GameActions {
@@ -670,6 +713,7 @@ export interface GameActions {
   dismissWindNotice(): void;
   resetSave(): void;
   // v1.5 optional incremental actions
+  refundPart?(partId: string): boolean;
   setDiyConfig?(patch: Partial<DiyConfig>): void;
   pinLastFlight?(): void;
   clearPinnedFlight?(): void;
@@ -683,7 +727,9 @@ export interface QAOverrides {
   splitTimeRoll?: number | null; // [0, 1), deterministic override for split trigger time in [0.02, 0.14]s
   timeScale?: number; // visual/sim speed multiplier for QA
   weatherPreset?: WeatherKind | null;
+  weather?: Partial<WeatherProfile> | null;
   weatherOverride?: Partial<WeatherProfile> | null;
+  diy?: Partial<DiyConfig> | null;
 }
 
 export interface HeadlessControlScript {
@@ -750,9 +796,11 @@ export interface HeadlessRunResult {
   // v1.5 telemetry
   readonly maxWetness?: number;
   readonly thermalGainM?: number;
+  readonly coastingGainM?: number;
   readonly pSafeEffBar?: number;
   readonly weatherKind?: WeatherKind;
   readonly maxEarlyAlphaDeg?: number;
+  readonly digest?: FlightTelemetryDigest;
 }
 
 export interface BottleRocketQA {

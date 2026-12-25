@@ -1,34 +1,37 @@
 import {
   DISTANCE_TIER_TITLES,
   FAILURE_TITLES,
-  MILESTONES,
   PHYSICS_CONSTANTS,
 } from '../catalog';
-import type { GameEvent, MilestoneDef, RunResult } from '../types/contracts';
+import type {
+  FlightTelemetryDigest,
+} from '../types/contracts';
 
 const C = PHYSICS_CONSTANTS;
 
-export interface DiagnoseInput {
-  xFinal: number;
-  peakAltitude: number;
-  peakSpeed: number;
-  peakQ: number;
-  flightTime: number;
-  totalRollDeg: number;
-  fillRatio: number;
-  burstOccurred: boolean;
-  isSplit: boolean;
-  finBroken: boolean;
-  prevBestDistance: number;
-  reachedMilestones: readonly string[];
-  events: readonly GameEvent[];
+export interface DiagnoseFlightInput {
+  readonly xFinal: number;
+  readonly peakAltitude: number;
+  readonly peakSpeed: number;
+  readonly peakQ: number;
+  readonly flightTime: number;
+  readonly totalRollDeg: number;
+  readonly fillRatio: number;
+  readonly burstOccurred: boolean;
+  readonly isSplit: boolean;
+  readonly finBroken: boolean;
+  readonly maxWetness?: number;
+  readonly thermalGainM?: number;
+  readonly coastingGainM?: number;
+  readonly prevBestDistance?: number;
+  readonly experimentSignature?: string;
 }
 
 /**
- * Mutually exclusive title & physics diagnosis engine (GDD §5.1, §5.2, §5.3).
- * Strictly evaluates priorities 1 -> 8 with unique hit.
+ * Pure stateless physical flight diagnostics (GDD §5.1–5.3 & v1.5 system decomposition).
+ * Strictly ZERO money/economy calculations inside src/physics/.
  */
-export function buildRunResult(input: DiagnoseInput): RunResult {
+export function diagnoseFlight(input: DiagnoseFlightInput): FlightTelemetryDigest {
   const {
     xFinal,
     peakAltitude,
@@ -40,16 +43,16 @@ export function buildRunResult(input: DiagnoseInput): RunResult {
     burstOccurred,
     isSplit,
     finBroken,
-    prevBestDistance,
-    reachedMilestones,
-    events,
+    maxWetness = 0,
+    thermalGainM = 0,
+    coastingGainM = 0,
+    experimentSignature = '',
   } = input;
 
-  // Priority 1..7 failure checks (strictly exclusive)
+  // Priority 1..7 failure checks (strictly mutually exclusive)
   let titleId: string;
   let title: string;
   let diagnosis: string;
-  let failureSubsidy: number;
   let isFailure: boolean;
 
   if (burstOccurred) {
@@ -57,49 +60,42 @@ export function buildRunResult(input: DiagnoseInput): RunResult {
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (isSplit) {
     const spec = FAILURE_TITLES.bottle_split;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (xFinal < 0) {
     const spec = FAILURE_TITLES.reverse_record;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (finBroken) {
     const spec = FAILURE_TITLES.fin_snap;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (fillRatio < 0.05 && xFinal < 15) {
     const spec = FAILURE_TITLES.dry_fart;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (fillRatio > 0.65 && xFinal < 15) {
     const spec = FAILURE_TITLES.wet_shotput;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else if (totalRollDeg >= 360) {
     const spec = FAILURE_TITLES.sky_gyro;
     titleId = spec.id;
     title = spec.title;
     diagnosis = spec.diagnosis;
-    failureSubsidy = spec.subsidy;
     isFailure = true;
   } else {
     // Priority 8: distance-tiered success title
@@ -109,49 +105,43 @@ export function buildRunResult(input: DiagnoseInput): RunResult {
     titleId = tier.id;
     title = tier.title;
     diagnosis = tier.diagnosis;
-    failureSubsidy = 0;
     isFailure = false;
   }
 
-  const effectiveDistance = burstOccurred ? 0 : Math.max(0, xFinal);
-  const distanceReward = Math.floor(effectiveDistance * C.DISTANCE_REWARD_RATE);
-  const isNewRecord = !burstOccurred && effectiveDistance > prevBestDistance;
-  const recordReward = isNewRecord
-    ? Math.floor((effectiveDistance - prevBestDistance) * C.RECORD_REWARD_RATE)
-    : 0;
+  const effectiveX = burstOccurred ? 0 : xFinal;
+  const isValidFlight =
+    !burstOccurred &&
+    fillRatio >= C.WEATHER_VALID_MIN_FILL &&
+    (flightTime >= C.WEATHER_VALID_MIN_TIME ||
+      Math.abs(effectiveX) >= C.WEATHER_VALID_MIN_DIST);
 
-  const reachedSet = new Set(reachedMilestones);
-  const newMilestones: MilestoneDef[] = burstOccurred
-    ? []
-    : MILESTONES.filter(
-        (m) => effectiveDistance >= m.distance && !reachedSet.has(m.id)
-      );
-  const milestoneReward = newMilestones.reduce((acc, m) => acc + m.reward, 0);
+  const triggeredDiscoveryIds: string[] = [];
+  if (isFailure) triggeredDiscoveryIds.push('disc_t1_first_fail');
+  if (finBroken) triggeredDiscoveryIds.push('disc_t2_fin_snap');
+  if (!burstOccurred && coastingGainM >= 100) {
+    triggeredDiscoveryIds.push('disc_t3_glide_master');
+  }
+  if (!burstOccurred && thermalGainM >= 5) {
+    triggeredDiscoveryIds.push('disc_t3_thermal_rider');
+  }
 
-  const total =
-    distanceReward + recordReward + milestoneReward + failureSubsidy;
-
-  return {
-    xFinal: burstOccurred ? 0 : xFinal,
+  return Object.freeze({
+    xFinal: effectiveX,
+    deltaBestM: burstOccurred ? 0 : Math.max(0, effectiveX - (input.prevBestDistance ?? 0)),
     peakAltitude,
     peakSpeed,
     peakQ,
     flightTime,
     totalRollDeg,
+    maxWetness,
+    thermalGainM,
+    coastingGainM,
+    isValidFlight,
     titleId,
     title,
     diagnosis,
     isFailure,
-    isNewRecord,
-    prevBestDistance,
-    newMilestones,
-    rewardBreakdown: {
-      distanceReward,
-      recordReward,
-      milestoneReward,
-      failureSubsidy,
-      total,
-    },
-    events: [...events],
-  };
+    triggeredDiscoveryIds: Object.freeze(triggeredDiscoveryIds),
+    experimentSignature,
+  });
 }

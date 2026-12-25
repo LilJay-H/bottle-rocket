@@ -1,12 +1,12 @@
 import {
-  MILESTONES,
+  DISCOVERIES, PROPELLANTS, DIY_BOUNDS,
   PARTS_BY_SLOT,
   SLOT_LABELS,
   SLOT_ORDER,
 } from '../catalog';
 import { CanvasStage, RocketRenderer } from '../render';
 import type {
-  AnyPart,
+  AnyPart, DiyConfig,
   GameActions,
   PartSlot,
   SimSnapshot,
@@ -108,13 +108,21 @@ export class GameUI {
               <div class="stat-pill stat-money" id="ws-money">$10</div>
               <div class="stat-pill" id="ws-best">最佳 0.0m</div>
               <div class="stat-pill" id="ws-ms">地标 0/6</div>
-              <button class="btn btn-sm" id="btn-reset-save" type="button">重置存档</button>
+              <button class="btn btn-sm" id="journal">📖 实验手账</button>
+              <button class="btn btn-sm" id="mute">静音</button>
             </div>
           </header>
+          <dialog id="book"><form method="dialog"><button class="btn btn-sm">关闭</button></form>
+            <h2>实验手账</h2><div id="notes"></div>
+            <button class="btn btn-sm" id="unpin">取消基准</button>
+            <button class="btn btn-sm" id="btn-reset-save" type="button">重置存档</button>
+          </dialog>
 
           <div class="workshop-body">
             <div class="workshop-left">
               <div class="slot-tabs" id="slot-tabs"></div>
+              <button class="btn btn-sm" id="toggle-diy">手搓改装 · DIY</button>
+              <div hidden id="diy"></div>
               <div class="parts-list" id="parts-list"></div>
             </div>
 
@@ -177,7 +185,7 @@ export class GameUI {
 
             <div class="slider-row">
               <div class="slider-head">
-                <span>注水量（推荐 25%~45%）</span>
+                <span>注水量 <select aria-label="工质" id="fluid"></select></span>
                 <span id="water-val">35%</span>
               </div>
               <input type="range" min="0" max="80" step="1" value="35" data-testid="slider-water" id="slider-water" />
@@ -215,7 +223,8 @@ export class GameUI {
               <div class="result-diagnosis" data-testid="result-diagnosis" id="result-diagnosis"></div>
               <div class="result-reward" data-testid="result-reward" id="result-reward"></div>
               <div class="result-meta" id="result-meta"></div>
-              <div class="result-actions">
+              <div id="stamp"></div><div class="result-actions">
+                <button class="btn" id="pin">📌 钉为基准</button>
                 <button class="btn btn-primary" data-testid="btn-retry" id="btn-retry" type="button">一键再发 [Space]</button>
                 <button class="btn" data-testid="btn-workshop" id="btn-workshop" type="button">回工坊改装</button>
               </div>
@@ -284,6 +293,27 @@ export class GameUI {
 
     this.buildSlotTabs(q('slot-tabs'));
     this.bindEvents();
+    const panel = q('diy');
+    q('toggle-diy').onclick = () => {
+      panel.hidden = !panel.hidden;
+      this.partsListEl.classList.toggle('hidden', !panel.hidden);
+      q('toggle-diy').textContent = panel.hidden ? '手搓改装 · DIY' : '返回部件商店';
+    };
+    panel.oninput = e => {
+      const el = e.target as HTMLInputElement;
+      const value = el.type === 'checkbox' ? el.checked : el.value === '' ? null : Number(el.value);
+      this.actions.setDiyConfig?.({ [el.name]: value });
+    };
+    const fluid = q<HTMLSelectElement>('fluid');
+    for (const p of PROPELLANTS) fluid.add(new Option(p.name, p.id));
+    fluid.onchange = () => this.actions.setDiyConfig?.({propellantId: fluid.value as DiyConfig['propellantId']});
+    q('pin').onclick = () => {
+      this.actions.pinLastFlight?.();
+      q('pin').textContent = '📌 已钉为基准';
+    };
+    q('journal').onclick = () => q<HTMLDialogElement>('book').showModal();
+    q('unpin').onclick = () => this.actions.clearPinnedFlight?.();
+
   }
 
   private buildSlotTabs(container: HTMLElement): void {
@@ -340,6 +370,7 @@ export class GameUI {
     };
 
     window.addEventListener('keydown', (e) => {
+      if (this.root.querySelector('dialog[open]')) return;
       if (e.code === 'Space') {
         e.preventDefault();
         if (!e.repeat) {
@@ -390,12 +421,50 @@ export class GameUI {
     }
   }
 
+  private labKey = '';
+  private renderLab(s: SimSnapshot): void {
+    const {weather:w, diy:d, diyUnlocks:u, economy:e} = s;
+    if (!w || !d || !u) return;
+    const key = JSON.stringify([w,d,u,s.loadout.nozzle,e.launchCount,e.weatherWindowRemaining,s.pinnedExperiment?.id,s.nextWeatherHint]);
+    if (key === this.labKey) return;
+    this.labKey = key;
+    const icon = {clear_hot:'☀️', drizzle:'🌧️', cloudy_shear:'🌬️', standard_calm:'🌤️'};
+    const left = Math.min(3, Math.max(0,e.weatherWindowRemaining ?? 3));
+    this.msProgressEl.textContent = `${icon[w.kind]} ${'●'.repeat(left)}${'○'.repeat(3-left)} → ${icon[s.nextWeatherHint ?? w.kind]}`;
+    this.msProgressEl.title = `${w.label} · ${w.tempC.toFixed(1)}℃ · ${w.pAmbHpa.toFixed(0)} hPa · 地面/高空 ${w.windGroundMs.toFixed(1)}/${w.windUpperMs.toFixed(1)} m/s · 阵风 ±${w.gustAmpMs.toFixed(1)} m/s`;
+    const panel = this.root.querySelector<HTMLElement>('#diy')!;
+    const group = [u.nozzleBore,u.finTrim,s.loadout.nozzle].join('/');
+    if (panel.dataset.group !== group) {
+      panel.dataset.group = group;
+      const slider = (key:keyof DiyConfig, name:string,min:number,max:number,step:number) =>
+        `<label>${name}<input type="range" name="${key}" min="${min}" max="${max}" step="${step}"><output></output></label>`;
+      const choice = (key:keyof DiyConfig,name:string,values:readonly (number|null)[]) =>
+        `<label>${name}<select name="${key}">${values.map(v=>`<option value="${v ?? ''}">${v ?? '原装'}</option>`).join('')}</select></label>`;
+      panel.innerHTML = slider('ballastMassKg','配重 g',0,.05,.005) + slider('ballastS','轴向位置',.15,.95,.01)
+        + choice('tapeWraps','加固层数',[0,1,2]) + '<label>防水封边<input name="waterproofTape" type="checkbox"></label>'
+        + (u.nozzleBore ? choice('nozzleBoreMm','钻孔 mm',[null,...DIY_BOUNDS.nozzleBore.optionsMm.filter(n=>n <= (s.resolvedLoadout.nozzle.boreMaxMm ?? 14))]) : '<p>25 m 解锁钻孔与发射台工质</p>')
+        + (u.finTrim ? choice('finScale','尾翼倍率',DIY_BOUNDS.fin.scaleOptions) + slider('wingIncDeg','安装角 °',0,4,.1)
+          + slider('trimDeg','微配平 °',-1.5,1.5,.1) + choice('launchRailLengthM','导轨 m',DIY_BOUNDS.launchRail.optionsM) : '<p>60 m 解锁尾翼剪裁、配平和导轨</p>');
+    }
+    panel.querySelectorAll<HTMLInputElement>('input,select').forEach(el=>{
+      const v = d[el.name as keyof DiyConfig];
+      if (typeof v === 'boolean') el.checked = v;
+      else el.value = String(v ?? '');
+      if (el.nextElementSibling) el.nextElementSibling.textContent = el.name === 'ballastMassKg' ? String(Math.round(Number(v)*1000)) : el.value;
+    });
+    this.root.querySelector('#notes')!.textContent = [
+      `地标 ${e.reachedMilestones.length}/6 · 水量组 ${s.waterBuckets?.length}/3 · 基准 ${s.pinnedExperiment?.label ?? '未设置'}`,
+      ...(s.recentNotebook ?? []).map(n=>`#${n.launchNo}  ${n.xFinal.toFixed(1)} m · ${n.title} · ${n.peakQ.toFixed(0)} Pa`),
+      '', ...DISCOVERIES.map(x=>`${e.claimedDiscoveries?.includes(x.id)?'✓':'○'} ${x.title}  $${x.reward} · ${x.unlockHwmM} m 解锁 · ${x.hint}`)
+    ].join('\n');
+  }
+
   private renderWorkshop(snapshot: SimSnapshot): void {
     const { economy, evaluation, resolvedLoadout, activeSlot } = snapshot;
 
     this.moneyEl.textContent = `$${economy.money}`;
     this.bestEl.textContent = `最佳 ${economy.bestDistance.toFixed(1)}m`;
-    this.msProgressEl.textContent = `地标 ${economy.reachedMilestones.length}/${MILESTONES.length}`;
+    this.renderLab(snapshot);
 
     // Slot tabs highlight
     for (const [slot, btn] of this.slotButtons) {
@@ -425,9 +494,7 @@ export class GameUI {
 
     // Footer specs
     this.specMassEl.textContent = `${Math.round(evalShown.dryMass * 1000)}g`;
-    this.specPressureEl.textContent = `${resolvedLoadout.bottle.pSafeBar.toFixed(
-      1
-    )} / ${resolvedLoadout.bottle.pBurstBar.toFixed(1)} bar`;
+    this.specPressureEl.textContent = `${evalShown.pSafeBar.toFixed(2)} / ${evalShown.pBurstBar.toFixed(2)} bar`;
     this.specAvionicsEl.textContent = resolvedLoadout.avionics.name;
 
     // Render blueprint canvas & position CoM/CoP DOM markers
@@ -509,6 +576,13 @@ export class GameUI {
       });
 
       this.partsListEl.appendChild(card);
+      if (isOwned && part.price > 0) {
+        const refund = document.createElement('button');
+        refund.className = 'btn btn-sm';
+        refund.textContent = `退换退款 · ${part.name} +$${part.price}`;
+        refund.onclick = () => this.actions.refundPart?.(part.id);
+        this.partsListEl.appendChild(refund);
+      }
     }
   }
 
@@ -569,6 +643,7 @@ export class GameUI {
           ? `顺风 → +${w.toFixed(1)} m/s`
           : `逆风 ← ${w.toFixed(1)} m/s`;
     this.hudWindEl.textContent = `风速 ${windLabel}`;
+    this.hudMoneyEl.hidden = phase !== 'flight';
     this.hudMoneyEl.textContent = `$${snapshot.economy.money}`;
 
     this.windToastEl.classList.toggle('hidden', !snapshot.windNoticePending);
@@ -578,7 +653,11 @@ export class GameUI {
     const isPad = phase === 'launchpad';
     this.launchpadDeckEl.classList.toggle('hidden', !isPad);
     if (isPad) {
-      const { bottle } = resolvedLoadout;
+      const bottle = snapshot.evaluation;
+      const fluid = this.root.querySelector<HTMLSelectElement>('#fluid')!;
+      fluid.disabled = !snapshot.diyUnlocks?.propellant || snapshot.isQuickPumping;
+      fluid.value = snapshot.diy?.propellantId ?? 'prop_water';
+      const chem = (snapshot.effectivePressureBar ?? snapshot.currentPressureBar) - snapshot.currentPressureBar;
       this.angleSlider.value = String(Math.round(launchParams.angleDeg));
       this.angleValEl.textContent = `${Math.round(launchParams.angleDeg)}°`;
 
@@ -597,12 +676,12 @@ export class GameUI {
       }
 
       this.pressureSlider.min = '1.0';
-      this.pressureSlider.max = bottle.pBurstBar.toFixed(1);
+      this.pressureSlider.max = String(Math.ceil(bottle.pBurstBar * 10) / 10);
       this.pressureSlider.value = launchParams.targetPressureBar.toFixed(1);
-      const shownP = snapshot.isQuickPumping
+      const shownP = chem + (snapshot.isQuickPumping
         ? snapshot.currentPressureBar
-        : launchParams.targetPressureBar;
-      this.pressureValEl.textContent = `${shownP.toFixed(1)} / ${bottle.pBurstBar.toFixed(1)} bar`;
+        : launchParams.targetPressureBar);
+      this.pressureValEl.textContent = `${chem > 0 ? "含+" + chem.toFixed(1) + " " : ""}${shownP.toFixed(1)} / ${bottle.pBurstBar.toFixed(2)} bar`;
 
       const span = Math.max(0.1, bottle.pBurstBar - 1.0);
       const safePct = ((bottle.pSafeBar - 1.0) / span) * 100;
@@ -619,11 +698,11 @@ export class GameUI {
         );
         const burstPct = Math.round(over * over * 100);
         this.pressureTipEl.textContent = `红区超压警告！发射爆瓶风险 ${burstPct}%${
-          bottle.canSplit ? ' + 腰斩风险' : ''
+          resolvedLoadout.bottle.canSplit ? ' + 腰斩风险' : ''
         }`;
         this.pressureTipEl.className = 'slider-tip warn';
       } else {
-        this.pressureTipEl.textContent = `安全气压上限 ${bottle.pSafeBar.toFixed(1)} bar（零爆瓶）`;
+        this.pressureTipEl.textContent = `安全气压上限 ${bottle.pSafeBar.toFixed(2)} bar（零爆瓶）`;
         this.pressureTipEl.className = 'slider-tip good';
       }
 
@@ -690,7 +769,10 @@ export class GameUI {
       }`;
       this.resultTitleEl.textContent = r.title;
       this.resultTitleEl.className = `result-title${r.isFailure ? ' failure' : ''}`;
-      this.resultDiagnosisEl.textContent = r.diagnosis;
+      this.resultDiagnosisEl.textContent = [r.diagnosis, r.pinComparison?.summaryText].filter(Boolean).join(' · ');
+      const pin = this.root.querySelector<HTMLButtonElement>('#pin')!;
+      pin.disabled = !snapshot.canPinLastFlight;
+      pin.textContent = '📌 钉为基准';
 
       const rb = r.rewardBreakdown;
       const parts: string[] = [];
@@ -700,7 +782,12 @@ export class GameUI {
         const names = r.newMilestones.map((m) => m.name).join('、');
         parts.push(`首通地标(${names}) +$${rb.milestoneReward}`);
       }
-      if (rb.failureSubsidy > 0) parts.push(`翻车实验补贴 +$${rb.failureSubsidy}`);
+      const stamp = this.root.querySelector<HTMLElement>('#stamp')!;
+      stamp.textContent = rb.newDiscoveries?.map(d => d.title).join(' · ') ?? '';
+      if (stamp.textContent) {
+        parts.push(`新发现 +$${rb.discoveryReward}`);
+        stamp.animate([{opacity:1, transform:'scale(1.25)'},{opacity:0}], {duration:350});
+      }
       if (parts.length === 0) parts.push('本次无额外经费');
 
       this.resultRewardEl.innerHTML = `

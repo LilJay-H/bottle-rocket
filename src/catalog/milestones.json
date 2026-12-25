@@ -3,7 +3,7 @@
     "id": "ms_sandbox",
     "distance": 25,
     "name": "校操场沙坑",
-    "reward": 25,
+    "reward": 20,
     "visualKind": "sandbox"
   },
   {
@@ -17,21 +17,21 @@
     "id": "ms_shop",
     "distance": 120,
     "name": "社区小卖部",
-    "reward": 75,
+    "reward": 80,
     "visualKind": "shop"
   },
   {
     "id": "ms_lake",
     "distance": 220,
     "name": "城市公园湖面",
-    "reward": 120,
+    "reward": 130,
     "visualKind": "lake"
   },
   {
     "id": "ms_bridge",
     "distance": 380,
     "name": "跨河大桥",
-    "reward": 190,
+    "reward": 200,
     "visualKind": "bridge"
   },
   {

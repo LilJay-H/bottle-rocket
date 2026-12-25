@@ -23,6 +23,40 @@ export class WorldRenderer {
     // 1. Sky three-band gradient based on altitude
     this.drawSky(ctx, camera, snapshot, width, height, animTime);
 
+    const w = snapshot.weather;
+    if (w) {
+      ctx.save();
+      for (const t of w.thermals) {
+        const top = camera.worldToScreen(t.xCenterM,t.yCapM);
+        const half = camera.worldToScreen(t.xCenterM+t.sigmaM,0).x-top.x;
+        const glow = ctx.createLinearGradient(top.x-half,0,top.x+half,0);
+        glow.addColorStop(0,'#fbbf2400');
+        glow.addColorStop(.5,'#fbbf2440');
+        glow.addColorStop(1,'#fbbf2400');
+        ctx.fillStyle = glow;
+        ctx.fillRect(top.x-half,top.y,2*half,height-top.y);
+        ctx.fillStyle = '#b45309';
+        ctx.fillRect(top.x-half,top.y,2*half,2);
+        ctx.fillText('↑ '+Math.round(t.yCapM)+' m',top.x,top.y-5);
+      }
+      ctx.strokeStyle = '#25638e55';
+      ctx.beginPath();
+      for (let i=0;i<24;i++) {
+        const v = i<12 ? w.windUpperMs : w.windGroundMs;
+        const y = height*(.12+i*.027);
+        const x = ((i*191+animTime*v*30)%width+width)%width;
+        ctx.moveTo(x,y);
+        ctx.lineTo(x+12*v,y);
+      }
+      if (w.kind==='drizzle') for(let i=0;i<140;i++) {
+        const x = i*239%width, y = (i*97+animTime*310)%height;
+        ctx.moveTo(x,y);
+        ctx.lineTo(x-3,y+11);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 2. Ground plane & soil
     const groundY = camera.worldToScreen(0, 0).y;
     if (groundY < height + 40) {
@@ -66,6 +100,19 @@ export class WorldRenderer {
       this.drawRecordFlag(ctx, camera, snapshot.economy.bestDistance, snapshot.windSpeed, animTime);
     }
 
+    const pin = snapshot.pinnedExperiment?.trail;
+    if (pin?.length) {
+      this.drawTrail(ctx,camera,pin,'#0891b2',[10,4,2,4],2);
+      const pt = pin[pin.length-1];
+      const end = camera.worldToScreen(pt.x,pt.y);
+      ctx.save();
+      ctx.fillStyle = '#0369a1';
+      ctx.fillRect(end.x,end.y-32,2,32);
+      ctx.fillRect(end.x,end.y-32,40,17);
+      ctx.fillStyle = 'white';
+      ctx.fillText('📌 Pin',end.x+2,end.y-20);
+      ctx.restore();
+    }
     // 8. Previous run ghost trajectory
     if (snapshot.ghostTrail.length >= 2) {
       this.drawTrail(ctx, camera, snapshot.ghostTrail, 'rgba(30, 41, 59, 0.25)', [6, 6], 2);

@@ -4,6 +4,8 @@ const INK = '#1E293B';
 
 export interface RocketDrawOptions {
   resolved: ResolvedLoadout;
+  fluid?: import('../types/contracts').PropellantId;
+  wetness?: number;
   waterRatio: number;
   finBroken: boolean;
   isSplit: boolean;
@@ -87,8 +89,9 @@ export class RocketRenderer {
       const finSpan = (isGlider ? D * 1.45 : D * 0.85) * (finBroken ? 0.28 : 1);
       const finChord = L * (isGlider ? 0.28 : 0.22);
 
+      const wet = fins.id === 'fins_cardboard' ? opts.wetness ?? 0 : 0;
       const finColors: Record<string, string> = {
-        fins_cardboard: '#D99B52',
+        fins_cardboard: `hsl(32 64% ${58-30*wet}%)`,
         fins_plastic: '#60A5FA',
         fins_balsa_glider: '#E9C46A',
       };
@@ -98,8 +101,8 @@ export class RocketRenderer {
       for (const side of [-1, 1]) {
         ctx.beginPath();
         ctx.moveTo(finX + finChord * 0.5, side * rEff * 0.85);
-        ctx.lineTo(finX - finChord * 0.4, side * (rEff + finSpan));
-        ctx.lineTo(finX - finChord * 0.65, side * (rEff + finSpan * 0.85));
+        ctx.lineTo(finX - finChord * 0.4, wet * finSpan * .5 + side * (rEff + finSpan));
+        ctx.lineTo(finX - finChord * 0.65, wet * finSpan * .5 + side * (rEff + finSpan * 0.85));
         ctx.lineTo(finX - finChord * 0.45, side * rEff * 0.85);
         ctx.closePath();
         ctx.fill();
@@ -164,9 +167,27 @@ export class RocketRenderer {
         const [wMin, wMax] = bottle.waterRange;
         const fillEndS = wMin + (wMax - wMin) * Math.min(1, waterRatio);
         const waterEndX = sToX(fillEndS);
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx.fillStyle = {
+          prop_water:'#38bdf8bb', prop_brine:'#dbeaf3', prop_syrup:'#d97706',
+          prop_soap:'#2dd4bf', prop_cola_mentos:'#643528'
+        }[opts.fluid ?? 'prop_water'];
         ctx.fillRect(bodyStart, -rEff * 1.2, Math.max(0, waterEndX - bodyStart), rEff * 2.4);
+        if (opts.fluid === 'prop_soap') {
+          ctx.strokeStyle = 'white';
+          for (let i=-2;i<=2;i++) {
+            ctx.beginPath();
+            ctx.arc(waterEndX,i*rEff*.35,rEff*.18,0,Math.PI*2);
+            ctx.stroke();
+          }
+        }
         ctx.restore();
+        if (opts.fluid === 'prop_cola_mentos') {
+          ctx.fillStyle = 'white';
+          ctx.beginPath();
+          ctx.arc(waterEndX,-rEff*1.65,4,0,Math.PI*2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
 
       // Re-stroke outline

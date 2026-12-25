@@ -10,7 +10,7 @@ function bootstrap(): void {
   const qaConfig = parseURLQAConfig(window.location.search, import.meta.env.DEV);
 
   const controller = new GameController({
-    seed: qaConfig.seed,
+    seed: new URLSearchParams(window.location.search).has('seed') ? qaConfig.seed : undefined,
     windOverride: qaConfig.windOverride,
     unlockAll: qaConfig.unlockAll,
   });
@@ -21,6 +21,11 @@ function bootstrap(): void {
 
   const sound = new SoundEngine();
   const ui = new GameUI(appEl, controller);
+  const mute = appEl.querySelector<HTMLButtonElement>('#mute')!;
+  mute.onclick = () => {
+    sound.setMuted(!sound.isMuted());
+    mute.textContent = sound.isMuted() ? '取消静音' : '静音';
+  };
 
   // Unlock audio on first user gesture
   const unlockOnce = () => {

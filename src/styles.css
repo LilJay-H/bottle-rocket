@@ -714,3 +714,12 @@ body,
   flex: 1;
   padding: 11px 14px;
 }
+
+#diy { overflow:auto; padding:12px 18px; }
+#diy label { display:grid; grid-template-columns:100px 1fr 46px; align-items:center; gap:10px; min-height:42px; }
+#diy select, #fluid { border:1px solid #64748b; border-radius:6px; padding:3px; background:white; color:#1e293b; }
+#fluid { max-width:120px; }
+#book { max-height:80vh; width:min(500px,90vw); border:var(--border); border-radius:14px; padding:24px; background:#fbf9f4; }
+#book form { float:right; }
+#notes { white-space:pre-line; line-height:1.7; margin-bottom:16px; }
+#stamp { position:fixed; top:65px; right:24px; opacity:0; color:#b91c1c; background:white; border:3px solid; padding:10px; pointer-events:none; }

@@ -1,3 +1,4 @@
+import { computeExperimentSignature } from '../notebook';
 import { MILESTONES, PHYSICS_CONSTANTS, resolveLoadout } from '../catalog';
 import type {
   AirFieldSample,
@@ -22,7 +23,8 @@ import {
   generateWeatherProfile,
   sampleAirField,
 } from '../weather';
-import { buildRunResult } from './diagnose';
+import { buildHeadlessRunResult } from './headlessResult';
+import { diagnoseFlight } from './diagnose';
 import {
   computeMassAeroMetricsInto,
   createDefaultBakedSpec,
@@ -109,6 +111,7 @@ export interface FlightState {
   dPEndPa: number;
   airTailElapsed: number;
   airTailDone: boolean;
+  xAtAirTailEnd: number;
 
   sCoM: number;
   sCoP: number;
@@ -164,16 +167,21 @@ export interface FlightState {
 
 export function sanitizeLaunchParams(
   loadout: Loadout,
-  params: LaunchParams
+  params: LaunchParams,
+  maxPressureBar?: number
 ): LaunchParams {
   const { bottle } = resolveLoadout(loadout);
+  const pCap =
+    maxPressureBar !== undefined && Number.isFinite(maxPressureBar)
+      ? Math.max(C.MIN_PRESSURE_BAR, maxPressureBar)
+      : bottle.pBurstBar;
   return {
     angleDeg: clamp(params.angleDeg, C.MIN_ANGLE_DEG, C.MAX_ANGLE_DEG),
     fillRatio: clamp(params.fillRatio, C.MIN_FILL_RATIO, C.MAX_FILL_RATIO),
     targetPressureBar: clamp(
       params.targetPressureBar,
       C.MIN_PRESSURE_BAR,
-      bottle.pBurstBar
+      pCap
     ),
   };
 }
@@ -254,12 +262,12 @@ export function initFlight(
   options: FlightInitOptions = {}
 ): { state: FlightState; events: GameEvent[] } {
   const resolved = resolveLoadout(loadout);
-  const params = sanitizeLaunchParams(loadout, rawParams);
   const seed = options.seed ?? 12345;
   const weather = resolveFlightWeather(options, seed);
   const baked =
     options.bakedSpec ??
     createDefaultBakedSpec(loadout, resolved, weather, options.diy);
+  const params = sanitizeLaunchParams(loadout, rawParams, baked.pBurstEffBar);
 
   // Isolated flight RNG stream
   const flightSeed = deriveStreamSeed(seed, RNG_DOMAIN_FLIGHT, 0);
@@ -398,6 +406,7 @@ export function initFlight(
     dPEndPa: 0,
     airTailElapsed: 0,
     airTailDone: burstOccurred,
+    xAtAirTailEnd: 0,
 
     sCoM: sCoMInitial,
     sCoP: sCoPInitial,
@@ -448,6 +457,13 @@ export function initFlight(
     events: [],
   };
 
+  if (baked.chemPressureBar > 0) {
+    initEvents.push({
+      type: 'chem_foam_surge',
+      time: 0,
+      pressureBar: effectiveTargetPressureBar,
+    });
+  }
   if (burstOccurred) {
     const noseSpeed = 5.5 + rng.next() * 3.5;
     const noseAngle = (35 + rng.next() * 30) * DEG2RAD;
@@ -468,13 +484,6 @@ export function initFlight(
       reason: 'burst',
     });
   } else {
-    if (baked.chemPressureBar > 0) {
-      initEvents.push({
-        type: 'chem_foam_surge',
-        time: 0,
-        pressureBar: effectiveTargetPressureBar,
-      });
-    }
     initEvents.push({
       type: 'ignition',
       time: 0,
@@ -774,6 +783,7 @@ export function stepPhysics(
 
     if (state.airTailElapsed >= baked.airTailDurationSec) {
       state.airTailDone = true;
+      state.xAtAirTailEnd = state.x;
       state.pressurePa = pAmb;
       state.stage = 'coasting';
       pushEvent({
@@ -1307,8 +1317,16 @@ export function runHeadlessFlight(
   const totalRollDeg = state.totalRollRad * RAD2DEG;
   const groundTime =
     state.firstGroundTime >= 0 ? Math.max(0, state.t - state.firstGroundTime) : 0;
+  const coastingGainM =
+    state.airTailDone && !state.burstOccurred && !state.isSplit
+      ? Math.max(0, state.x - state.xAtAirTailEnd)
+      : 0;
 
-  const result = buildRunResult({
+  const digest = diagnoseFlight({
+    prevBestDistance: state.prevBestDistance,
+    experimentSignature: computeExperimentSignature(
+      state.loadout, state.baked.diy, state.launchParams, state.weather.windowIndex
+    ),
     xFinal: state.x,
     peakAltitude: state.peakAltitude,
     peakSpeed: state.peakSpeed,
@@ -1319,10 +1337,17 @@ export function runHeadlessFlight(
     burstOccurred: state.burstOccurred,
     isSplit: state.isSplit,
     finBroken: state.finBroken,
-    prevBestDistance: options.prevBestDistance ?? 0,
-    reachedMilestones: options.reachedMilestones ?? [],
-    events: state.events,
+    maxWetness: state.maxWetness,
+    thermalGainM: state.thermalGainM,
+    coastingGainM,
   });
+
+  const result = buildHeadlessRunResult(
+    digest,
+    options.prevBestDistance ?? 0,
+    options.reachedMilestones ?? [],
+    state.events
+  );
 
   return {
     xFinal: result.xFinal,
@@ -1350,8 +1375,10 @@ export function runHeadlessFlight(
     trail,
     maxWetness: state.maxWetness,
     thermalGainM: state.thermalGainM,
+    coastingGainM,
     pSafeEffBar: state.baked.pSafeEffBar,
     weatherKind: state.weather.kind,
     maxEarlyAlphaDeg: state.maxEarlyAlphaDeg,
+    digest,
   };
 }

@@ -1,31 +1,49 @@
 import {
+  DEFAULT_DIY_CONFIG,
   PARTS_BY_ID,
   PHYSICS_CONSTANTS,
   resolveLoadout,
 } from '../catalog';
 import {
-  buildRunResult,
+  bakeRocketSpec,
+  getDiyUnlockState,
+  sanitizeDiyForPlayer,
+} from '../diy';
+import { refundPartTransaction, settleFlightEconomy } from '../economy';
+import {
+  classifyWaterBucket,
+  compareWithPinned,
+  computeExperimentSignature,
+  createPinnedExperiment,
+  mergeWaterBuckets,
+} from '../notebook';
+import {
+  RNG_DOMAIN_FLIGHT,
   canDeployStage2Now,
   clamp,
   classifyStability,
   deriveStreamSeed,
+  diagnoseFlight,
   evaluateLoadout,
   initFlight,
-  RNG_DOMAIN_FLIGHT,
   runHeadlessFlight,
   sanitizeLaunchParams,
   stepPhysics,
 } from '../physics';
 import type { FlightState } from '../physics';
-import { createDefaultSave, SaveStore } from '../storage';
+import { SaveStore, createDefaultSave } from '../storage';
 import type { SaveData, StorageLike } from '../storage';
 import type {
   AnyPart,
   BottleRocketQA,
+  DiyConfig,
   EconomyState,
   GameActions,
   GameEvent,
+  LaunchParams,
+  Loadout,
   LoadoutEvaluation,
+  NotebookEntry,
   PartSlot,
   QAOverrides,
   RunResult,
@@ -53,6 +71,18 @@ export interface GameControllerOptions {
   onChange?: (snapshot: SimSnapshot) => void;
 }
 
+interface LastFlightPinSource {
+  readonly id: string;
+  readonly loadout: Readonly<Loadout>;
+  readonly diy: Readonly<DiyConfig>;
+  readonly launchParams: Readonly<LaunchParams>;
+  readonly weatherKind: WeatherKind;
+  readonly xFinal: number;
+  readonly peakQ: number;
+  readonly finBroken: boolean;
+  readonly trail: readonly TrajectoryPoint[];
+}
+
 export class GameController implements GameActions {
   private readonly store: SaveStore;
   private readonly unlockAll: boolean;
@@ -72,6 +102,7 @@ export class GameController implements GameActions {
     timeScale: number;
     weatherPreset: WeatherKind | null;
     weatherOverride: Partial<WeatherProfile> | null;
+    diy: Partial<DiyConfig> | null;
   };
 
   // Launchpad state
@@ -90,7 +121,9 @@ export class GameController implements GameActions {
   private burstDelayTimer = 0;
   private waitingBurstResult = false;
   private trailSampleTick = 0;
+  private previousTrail: readonly TrajectoryPoint[] = [];
   private currentTrail: TrajectoryPoint[] = [];
+  private lastFlightPinSource: LastFlightPinSource | null = null;
 
   // Telemetry & events
   private lastResult: RunResult | null = null;
@@ -102,11 +135,11 @@ export class GameController implements GameActions {
   constructor(options: GameControllerOptions = {}) {
     this.store = new SaveStore(options.storage);
     this.unlockAll = Boolean(options.unlockAll);
-    this.saveData = this.store.load(this.unlockAll);
-
     const seed = options.seed ?? 12345;
+    this.saveData = this.store.load(this.unlockAll, seed);
+
     this.overrides = {
-      seed,
+      seed: options.seed ?? this.saveData.weatherSeed,
       windSpeed: options.windOverride ?? null,
       burstRoll: null,
       splitRoll: null,
@@ -114,6 +147,7 @@ export class GameController implements GameActions {
       timeScale: 1,
       weatherPreset: null,
       weatherOverride: null,
+      diy: null,
     };
 
     this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
@@ -177,8 +211,8 @@ export class GameController implements GameActions {
       this.saveData.bestDistance,
       {
         preset: this.overrides.weatherPreset ?? undefined,
-        ...(this.overrides.weatherOverride ?? {}),
         ...windPatch,
+        ...(this.overrides.weatherOverride ?? {}),
       }
     );
   }
@@ -193,6 +227,39 @@ export class GameController implements GameActions {
       nextIdx,
       this.saveData.bestDistance
     ).kind;
+  }
+
+  private getActiveDiy(): DiyConfig {
+    const resolved = resolveLoadout(this.saveData.equipped);
+    if (this.overrides.diy) {
+      return {
+        ...DEFAULT_DIY_CONFIG,
+        ...this.saveData.diyConfig,
+        ...this.overrides.diy,
+      };
+    }
+    return sanitizeDiyForPlayer(
+      this.saveData.diyConfig,
+      this.saveData.bestDistance,
+      this.unlockAll,
+      resolved.nozzle
+    );
+  }
+
+  private getCurrentPressureBounds(): { pSafeEff: number; pBurstEff: number; chemBar: number } {
+    const resolved = resolveLoadout(this.saveData.equipped);
+    const baked = bakeRocketSpec(
+      resolved,
+      this.getActiveDiy(),
+      undefined,
+      this.getActiveWeather(),
+      { enforceUiBounds: this.overrides.diy === null }
+    );
+    return {
+      pSafeEff: baked.pSafeEffBar,
+      pBurstEff: baked.pBurstEffBar,
+      chemBar: baked.chemPressureBar,
+    };
   }
 
   private prepareLaunchpadWind(): void {
@@ -253,6 +320,79 @@ export class GameController implements GameActions {
     return true;
   }
 
+  refundPart(partId: string): boolean {
+    const tx = refundPartTransaction(
+      partId,
+      this.saveData.unlockedIds,
+      this.saveData.equipped,
+      this.saveData.money
+    );
+    if (!tx.refunded) return false;
+
+    const prevBottleId = this.saveData.equipped.bottle;
+    this.saveData.money = tx.nextMoney;
+    this.saveData.unlockedIds = [...tx.nextUnlockedIds];
+    this.saveData.equipped = { ...tx.nextEquipped };
+
+    const resolved = resolveLoadout(this.saveData.equipped);
+    this.saveData.diyConfig = sanitizeDiyForPlayer(
+      this.saveData.diyConfig,
+      this.saveData.bestDistance,
+      this.unlockAll,
+      resolved.nozzle
+    );
+    const { pSafeEff, pBurstEff } = this.getCurrentPressureBounds();
+    this.saveData.lastLaunchParams = sanitizeLaunchParams(
+      this.saveData.equipped,
+      {
+        ...this.saveData.lastLaunchParams,
+        targetPressureBar:
+          this.saveData.equipped.bottle !== prevBottleId
+            ? pSafeEff
+            : this.saveData.lastLaunchParams.targetPressureBar,
+      },
+      pBurstEff
+    );
+    this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
+    this.persist();
+    this.emitChange();
+    return true;
+  }
+
+  setDiyConfig(patch: Partial<DiyConfig>): void {
+    if (this.isQuickPumping) return;
+    const resolved = resolveLoadout(this.saveData.equipped);
+    this.saveData.diyConfig = sanitizeDiyForPlayer(
+      { ...this.saveData.diyConfig, ...patch },
+      this.saveData.bestDistance,
+      this.unlockAll,
+      resolved.nozzle
+    );
+    const { pBurstEff } = this.getCurrentPressureBounds();
+    this.saveData.lastLaunchParams = sanitizeLaunchParams(
+      this.saveData.equipped,
+      this.saveData.lastLaunchParams,
+      pBurstEff
+    );
+    this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
+    this.persist();
+    this.emitChange();
+  }
+
+  pinLastFlight(): void {
+    if (!this.lastFlightPinSource) return;
+    this.saveData.pinnedExperiment = createPinnedExperiment(this.lastFlightPinSource);
+    this.persist();
+    this.emitChange();
+  }
+
+  clearPinnedFlight(): void {
+    if (!this.saveData.pinnedExperiment) return;
+    this.saveData.pinnedExperiment = null;
+    this.persist();
+    this.emitChange();
+  }
+
   private applyEquip(part: AnyPart): void {
     const prevBottleId = this.saveData.equipped.bottle;
     this.saveData.equipped = {
@@ -260,20 +400,29 @@ export class GameController implements GameActions {
       [part.slot]: part.id,
     };
 
-    // Keep pressure inside the new bottle's valid range; if switching bottle, default safely to pSafeBar if previous was lower or higher
     const resolved = resolveLoadout(this.saveData.equipped);
+    this.saveData.diyConfig = sanitizeDiyForPlayer(
+      this.saveData.diyConfig,
+      this.saveData.bestDistance,
+      this.unlockAll,
+      resolved.nozzle
+    );
+
+    const { pSafeEff, pBurstEff } = this.getCurrentPressureBounds();
     if (part.slot === 'bottle' && part.id !== prevBottleId) {
       this.saveData.lastLaunchParams = sanitizeLaunchParams(
         this.saveData.equipped,
         {
           ...this.saveData.lastLaunchParams,
-          targetPressureBar: resolved.bottle.pSafeBar,
-        }
+          targetPressureBar: pSafeEff,
+        },
+        pBurstEff
       );
     } else {
       this.saveData.lastLaunchParams = sanitizeLaunchParams(
         this.saveData.equipped,
-        this.saveData.lastLaunchParams
+        this.saveData.lastLaunchParams,
+        pBurstEff
       );
     }
     this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
@@ -289,12 +438,14 @@ export class GameController implements GameActions {
     this.waitingBurstResult = false;
     this.currentTrail = [];
     this.frameEvents = [];
+    this.prepareLaunchpadWind();
+    const { pBurstEff } = this.getCurrentPressureBounds();
     this.saveData.lastLaunchParams = sanitizeLaunchParams(
       this.saveData.equipped,
-      this.saveData.lastLaunchParams
+      this.saveData.lastLaunchParams,
+      pBurstEff
     );
     this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
-    this.prepareLaunchpadWind();
     this.emitChange();
   }
 
@@ -311,9 +462,11 @@ export class GameController implements GameActions {
 
   setAngle(angleDeg: number): void {
     if (this.phase !== 'launchpad' || this.isQuickPumping) return;
+    const { pBurstEff } = this.getCurrentPressureBounds();
     this.saveData.lastLaunchParams = sanitizeLaunchParams(
       this.saveData.equipped,
-      { ...this.saveData.lastLaunchParams, angleDeg }
+      { ...this.saveData.lastLaunchParams, angleDeg },
+      pBurstEff
     );
     this.persist();
     this.emitChange();
@@ -321,9 +474,11 @@ export class GameController implements GameActions {
 
   setFillRatio(fillRatio: number): void {
     if (this.phase !== 'launchpad' || this.isQuickPumping) return;
+    const { pBurstEff } = this.getCurrentPressureBounds();
     this.saveData.lastLaunchParams = sanitizeLaunchParams(
       this.saveData.equipped,
-      { ...this.saveData.lastLaunchParams, fillRatio }
+      { ...this.saveData.lastLaunchParams, fillRatio },
+      pBurstEff
     );
     this.persist();
     this.emitChange();
@@ -331,28 +486,32 @@ export class GameController implements GameActions {
 
   setTargetPressure(pressureBar: number): void {
     if (this.phase !== 'launchpad' || this.isQuickPumping) return;
-    const prev = this.saveData.lastLaunchParams.targetPressureBar;
-    const sanitized = sanitizeLaunchParams(this.saveData.equipped, {
-      ...this.saveData.lastLaunchParams,
-      targetPressureBar: pressureBar,
-    });
+    const { pSafeEff, pBurstEff, chemBar } = this.getCurrentPressureBounds();
+    const prevEff = this.saveData.lastLaunchParams.targetPressureBar + chemBar;
+    const sanitized = sanitizeLaunchParams(
+      this.saveData.equipped,
+      {
+        ...this.saveData.lastLaunchParams,
+        targetPressureBar: pressureBar,
+      },
+      pBurstEff
+    );
     this.saveData.lastLaunchParams = sanitized;
     this.currentPressureBar = sanitized.targetPressureBar;
 
-    const { bottle } = resolveLoadout(this.saveData.equipped);
-    const inRed = sanitized.targetPressureBar > bottle.pSafeBar;
+    const nextEff = sanitized.targetPressureBar + chemBar;
+    const inRed = nextEff > pSafeEff;
     const events: GameEvent[] = [];
-    if (inRed && prev <= bottle.pSafeBar) {
+    if (inRed && prevEff <= pSafeEff) {
       const over = clamp(
-        (sanitized.targetPressureBar - bottle.pSafeBar) /
-          Math.max(1e-6, bottle.pBurstBar - bottle.pSafeBar),
+        (nextEff - pSafeEff) / Math.max(1e-6, pBurstEff - pSafeEff),
         0,
         1
       );
       events.push({
         type: 'pressurize_warning',
         time: 0,
-        pressureBar: sanitized.targetPressureBar,
+        pressureBar: nextEff,
         overRatio: over,
       });
     }
@@ -363,12 +522,12 @@ export class GameController implements GameActions {
 
   pumpOnce(): void {
     if (this.phase !== 'launchpad' || this.isQuickPumping) return;
-    const { bottle } = resolveLoadout(this.saveData.equipped);
-    const stepBar = Math.max(0.25, (bottle.pBurstBar - 1.0) / 14);
+    const { pSafeEff, pBurstEff, chemBar } = this.getCurrentPressureBounds();
+    const stepBar = Math.max(0.25, (pBurstEff - 1.0) / 14);
     const nextPressure = clamp(
       Math.round((this.saveData.lastLaunchParams.targetPressureBar + stepBar) * 20) / 20,
       C.MIN_PRESSURE_BAR,
-      bottle.pBurstBar
+      pBurstEff
     );
     this.saveData.lastLaunchParams = {
       ...this.saveData.lastLaunchParams,
@@ -376,26 +535,26 @@ export class GameController implements GameActions {
     };
     this.currentPressureBar = nextPressure;
 
-    const inRedZone = nextPressure > bottle.pSafeBar;
+    const effP = nextPressure + chemBar;
+    const inRedZone = effP > pSafeEff;
     const events: GameEvent[] = [
       {
         type: 'pressurize_step',
         time: 0,
-        pressureBar: nextPressure,
+        pressureBar: effP,
         inRedZone,
       },
     ];
     if (inRedZone) {
       const over = clamp(
-        (nextPressure - bottle.pSafeBar) /
-          Math.max(1e-6, bottle.pBurstBar - bottle.pSafeBar),
+        (effP - pSafeEff) / Math.max(1e-6, pBurstEff - pSafeEff),
         0,
         1
       );
       events.push({
         type: 'pressurize_warning',
         time: 0,
-        pressureBar: nextPressure,
+        pressureBar: effP,
         overRatio: over,
       });
     }
@@ -467,7 +626,6 @@ export class GameController implements GameActions {
       return;
     }
 
-    // Fast-forward until settled if airborne, or settle immediately if already on ground
     if (this.flight.onGround || this.flight.firstGroundTime >= 0) {
       this.flight.onGround = true;
       this.flight.y = 0;
@@ -487,7 +645,6 @@ export class GameController implements GameActions {
       this.frameEvents = [settleEvent];
       this.finalizeFlight('skipped');
     } else {
-      // Fast-forward remaining flight deterministically
       let guard = 0;
       const maxGuard = Math.ceil(120 * (this.flight.maxFlightTime + 2));
       while (!this.flight.settled && guard < maxGuard) {
@@ -527,12 +684,13 @@ export class GameController implements GameActions {
 
   resetSave(): void {
     this.store.clear();
-    this.saveData = createDefaultSave(this.unlockAll);
+    this.saveData = createDefaultSave(this.unlockAll, this.overrides.seed);
     this.phase = 'workshop';
     this.activeSlot = 'bottle';
     this.hoverPartId = null;
     this.flight = null;
     this.lastResult = null;
+    this.lastFlightPinSource = null;
     this.currentTrail = [];
     this.runEvents = [];
     this.frameEvents = [];
@@ -546,6 +704,11 @@ export class GameController implements GameActions {
 
   private beginFlight(): void {
     const weather = this.getActiveWeather();
+    const diy = this.getActiveDiy();
+    const resolved = resolveLoadout(this.saveData.equipped);
+    const baked = bakeRocketSpec(resolved, diy, undefined, weather, {
+      enforceUiBounds: this.overrides.diy === null,
+    });
     const runSeed = deriveStreamSeed(
       this.overrides.seed,
       RNG_DOMAIN_FLIGHT,
@@ -557,6 +720,8 @@ export class GameController implements GameActions {
       this.saveData.lastLaunchParams,
       {
         weather,
+        diy,
+        bakedSpec: baked,
         seed: runSeed,
         burstRoll: this.overrides.burstRoll,
         splitRoll: this.overrides.splitRoll,
@@ -574,6 +739,7 @@ export class GameController implements GameActions {
     this.pitchInput = 0;
     this.pendingStage2Press = false;
     this.trailSampleTick = 0;
+    this.previousTrail = this.saveData.ghostTrail;
     this.currentTrail = [{ x: state.x, y: state.y, theta: state.theta, t: 0 }];
     this.runEvents = [...events];
     this.frameEvents = [...events];
@@ -593,7 +759,20 @@ export class GameController implements GameActions {
     const f = this.flight;
 
     const totalRollDeg = f.totalRollRad * RAD2DEG;
-    const result = buildRunResult({
+    const coastingGainM =
+      f.airTailDone && !f.burstOccurred && !f.isSplit
+        ? Math.max(0, f.x - f.xAtAirTailEnd)
+        : 0;
+
+    const signature = computeExperimentSignature(
+      f.loadout,
+      f.baked.diy,
+      f.launchParams,
+      f.weather.windowIndex
+    );
+
+    // 1. Pure physics diagnosis (ZERO money in src/physics/)
+    const digest = diagnoseFlight({
       xFinal: f.x,
       peakAltitude: f.peakAltitude,
       peakSpeed: f.peakSpeed,
@@ -604,30 +783,107 @@ export class GameController implements GameActions {
       burstOccurred: f.burstOccurred,
       isSplit: f.isSplit,
       finBroken: f.finBroken,
-      prevBestDistance: this.saveData.bestDistance,
-      reachedMilestones: this.saveData.reachedMilestones,
-      events: f.events,
+      maxWetness: f.maxWetness,
+      thermalGainM: f.thermalGainM,
+      coastingGainM,
+      prevBestDistance: f.prevBestDistance,
+      experimentSignature: signature,
     });
 
-    this.lastResult = result;
-    this.saveData.money += result.rewardBreakdown.total;
-    if (result.isNewRecord) {
-      this.saveData.bestDistance = result.xFinal;
-    }
-    if (result.newMilestones.length > 0) {
-      const merged = new Set(this.saveData.reachedMilestones);
-      for (const m of result.newMilestones) {
-        merged.add(m.id);
-      }
-      this.saveData.reachedMilestones = Array.from(merged);
+    // 2. Notebook updates (water buckets & Pin single-variable comparison)
+    const bucket = classifyWaterBucket(
+      f.loadout.bottle,
+      f.launchParams.fillRatio,
+      f.burstOccurred
+    );
+    const nextWaterBuckets = mergeWaterBuckets(this.saveData.waterBuckets, bucket);
+
+    const pinComparison = compareWithPinned(this.saveData.pinnedExperiment, {
+      loadout: f.loadout,
+      diy: f.baked.diy,
+      launchParams: f.launchParams,
+      xFinal: digest.xFinal,
+      peakQ: digest.peakQ,
+      finBroken: f.finBroken,
+    });
+
+    // 3. Research-grant economy settlement (strictly in src/economy/)
+    const effectivePressureBar =
+      f.launchParams.targetPressureBar + f.baked.chemPressureBar;
+
+    const settled = settleFlightEconomy({
+      digest,
+      prevBestDistance: this.saveData.bestDistance,
+      reachedMilestones: this.saveData.reachedMilestones,
+      claimedDiscoveries: this.saveData.claimedDiscoveries,
+      loadout: f.loadout,
+      diy: f.baked.diy,
+      launchParams: f.launchParams,
+      weather: f.weather,
+      waterBucketsAfterFlight: nextWaterBuckets,
+      pinComparison,
+      flightMeta: {
+        smInitial: f.smInitial,
+        smDry: f.smDry,
+        pSafeEffBar: f.baked.pSafeEffBar,
+        effectivePressureBar,
+        burstOccurred: f.burstOccurred,
+        isSplit: f.isSplit,
+        finBroken: f.finBroken,
+        bottleVolumeL: f.resolved.bottle.volumeL,
+        hasWettablePart: f.baked.hasWettablePart,
+        events: f.events,
+      },
+    });
+
+    if (settled.discoveryEvents.length > 0) {
+      this.runEvents.push(...settled.discoveryEvents);
+      this.frameEvents = [...this.frameEvents, ...settled.discoveryEvents];
     }
 
+    const result = settled.runResult;
+    this.lastResult = result;
+    this.saveData.money += result.rewardBreakdown.total;
+    this.saveData.bestDistance = settled.nextBestDistance;
+    this.saveData.reachedMilestones = [...settled.nextReachedMilestones];
+    this.saveData.claimedDiscoveries = [...settled.nextClaimedDiscoveries];
+    this.saveData.waterBuckets = nextWaterBuckets;
+
     this.saveData.launchCount += 1;
+
+    // Record compact notebook entry
+    const entry: NotebookEntry = {
+      id: `run_${this.saveData.launchCount}_${signature}`,
+      launchNo: this.saveData.launchCount,
+      signature,
+      weatherKind: f.weather.kind,
+      propellantId: f.baked.diy.propellantId,
+      xFinal: digest.xFinal,
+      peakAltitude: digest.peakAltitude,
+      peakQ: digest.peakQ,
+      title: digest.title,
+      isFailure: digest.isFailure,
+    };
+    this.saveData.recentNotebook = [entry, ...this.saveData.recentNotebook.filter(item => item.signature !== signature)].slice(0, 25);
+
     if (!f.burstOccurred) {
       this.saveData.validFlightCount += 1;
       if (this.currentTrail.length >= 2) {
         this.saveData.ghostTrail = [...this.currentTrail];
       }
+      this.lastFlightPinSource = {
+        id: entry.id,
+        loadout: { ...f.loadout },
+        diy: { ...f.baked.diy },
+        launchParams: { ...f.launchParams },
+        weatherKind: f.weather.kind,
+        xFinal: digest.xFinal,
+        peakQ: digest.peakQ,
+        finBroken: f.finBroken,
+        trail: [...this.currentTrail],
+      };
+    } else {
+      this.lastFlightPinSource = null;
     }
 
     // Anti-SL weather window progression: advance every 3 valid experiments (GDD v1.5 §2.2)
@@ -671,24 +927,24 @@ export class GameController implements GameActions {
 
     if (this.phase === 'launchpad' && this.isQuickPumping) {
       const target = this.saveData.lastLaunchParams.targetPressureBar;
-      const { bottle } = resolveLoadout(this.saveData.equipped);
+      const { pSafeEff, pBurstEff, chemBar } = this.getCurrentPressureBounds();
       this.pumpElapsed += clampedDt;
       const progress = clamp(this.pumpElapsed / C.QUICK_PUMP_DURATION, 0, 1);
       this.currentPressureBar =
         this.pumpStartPressureBar + (target - this.pumpStartPressureBar) * progress;
 
-      if (this.currentPressureBar > bottle.pSafeBar && !this.warnedRedZone) {
+      const effP = this.currentPressureBar + chemBar;
+      if (effP > pSafeEff && !this.warnedRedZone) {
         this.warnedRedZone = true;
         const over = clamp(
-          (this.currentPressureBar - bottle.pSafeBar) /
-            Math.max(1e-6, bottle.pBurstBar - bottle.pSafeBar),
+          (effP - pSafeEff) / Math.max(1e-6, pBurstEff - pSafeEff),
           0,
           1
         );
         this.frameEvents.push({
           type: 'pressurize_warning',
           time: this.pumpElapsed,
-          pressureBar: this.currentPressureBar,
+          pressureBar: effP,
           overRatio: over,
         });
       }
@@ -752,7 +1008,6 @@ export class GameController implements GameActions {
         subSteps += 1;
       }
 
-      // Drop leftover excess accumulator if spiral of death occurs
       if (this.accumulator > C.FIXED_DT * C.MAX_SUB_STEPS) {
         this.accumulator = 0;
       }
@@ -794,6 +1049,7 @@ export class GameController implements GameActions {
       validFlightCount: this.saveData.validFlightCount,
       windIntroduced: this.saveData.windIntroduced,
       lastResult: this.lastResult,
+      claimedDiscoveries: [...this.saveData.claimedDiscoveries],
       weatherWindowIndex,
       weatherWindowRemaining,
     };
@@ -805,8 +1061,13 @@ export class GameController implements GameActions {
     const loadout = { ...this.saveData.equipped };
     const resolvedLoadout = resolveLoadout(loadout);
     const launchParams = { ...this.saveData.lastLaunchParams };
-    const previewFill = this.phase === 'workshop' ? 0 : launchParams.fillRatio;
-    const evaluation = evaluateLoadout(loadout, previewFill);
+    const f = this.flight;
+    const activeWeather = f ? f.weather : this.getActiveWeather();
+    const activeDiy = f ? f.baked.diy : this.getActiveDiy();
+    const diyUnlocks = getDiyUnlockState(this.saveData.bestDistance, this.unlockAll);
+
+    const previewFill = launchParams.fillRatio;
+    const evaluation = evaluateLoadout(loadout, previewFill, activeWeather, activeDiy);
 
     let hoverPreviewPart: AnyPart | null = null;
     let hoverEvaluation: LoadoutEvaluation | null = null;
@@ -816,16 +1077,20 @@ export class GameController implements GameActions {
         hoverPreviewPart = part;
         hoverEvaluation = evaluateLoadout(
           { ...loadout, [part.slot]: part.id },
-          0
+          previewFill,
+          activeWeather,
+          activeDiy
         );
       }
     }
 
-    const f = this.flight;
-    const activeWeather = f ? f.weather : this.getActiveWeather();
     const windSpeed = f ? f.windSpeed : activeWeather.windGroundMs;
     const vBottle = resolvedLoadout.bottle.volumeL * 0.001;
-    const maxWater = vBottle * C.RHO_WATER;
+    const rhoProp = f ? f.baked.propellantDensityKgM3 : C.RHO_WATER;
+    const maxWater = vBottle * rhoProp;
+    const chemBar = f
+      ? f.baked.chemPressureBar
+      : bakeRocketSpec(resolvedLoadout, activeDiy, undefined, activeWeather).chemPressureBar;
 
     const sm = f ? f.sm : evaluation.sm;
     const sCoM = f ? f.sCoM : evaluation.sCoM;
@@ -862,7 +1127,7 @@ export class GameController implements GameActions {
         f && maxWater > 0 ? f.waterMass / maxWater : launchParams.fillRatio,
       pressurePa: f
         ? f.pressurePa
-        : this.currentPressureBar * C.BAR_TO_PA + C.P_ATM,
+        : (this.currentPressureBar + chemBar) * C.BAR_TO_PA + activeWeather.pAmbPa,
       sCoM,
       sCoP,
       sm,
@@ -896,7 +1161,7 @@ export class GameController implements GameActions {
       groundTime:
         f && f.firstGroundTime >= 0 ? Math.max(0, f.t - f.firstGroundTime) : 0,
 
-      ghostTrail: this.saveData.ghostTrail,
+      ghostTrail: this.phase === 'result' && this.previousTrail.length ? this.previousTrail : this.saveData.ghostTrail,
       currentTrail: this.currentTrail,
       events: this.runEvents,
       frameEvents: this.frameEvents,
@@ -908,12 +1173,19 @@ export class GameController implements GameActions {
       hoverEvaluation,
       activeSlot: this.activeSlot,
 
+      diy: activeDiy,
+      diyUnlocks,
       weather: activeWeather,
       nextWeatherHint: this.getNextWeatherHint(),
       wetness: f ? f.wetness : 0,
       localWindX: f ? f.windSample.wx : activeWeather.windGroundMs,
       localWindY: f ? f.windSample.wy : 0,
       inThermal: f ? f.inThermal : false,
+      effectivePressureBar: this.currentPressureBar + chemBar,
+      pinnedExperiment: this.saveData.pinnedExperiment,
+      canPinLastFlight: Boolean(this.lastFlightPinSource),
+      waterBuckets: this.saveData.waterBuckets,
+      recentNotebook: this.saveData.recentNotebook,
     };
 
     this.cachedSnapshot = snap;
@@ -939,8 +1211,12 @@ export class GameController implements GameActions {
     if (overrides.weatherPreset !== undefined) {
       this.overrides.weatherPreset = overrides.weatherPreset;
     }
+    if (overrides.weather !== undefined) this.overrides.weatherOverride = overrides.weather;
     if (overrides.weatherOverride !== undefined) {
       this.overrides.weatherOverride = overrides.weatherOverride;
+    }
+    if (overrides.diy !== undefined) {
+      this.overrides.diy = overrides.diy;
     }
     if (
       overrides.timeScale !== undefined &&

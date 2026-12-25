@@ -1,28 +1,23 @@
+import { PHYSICS_CONSTANTS, resolveLoadout } from '../catalog';
 import {
-  DEFAULT_DIY_CONFIG,
-  DIY_BOUNDS,
-  PHYSICS_CONSTANTS,
-  getPropellant,
-  resolveLoadout,
-} from '../catalog';
+  bakeRocketSpec,
+  computeConservedAirTail,
+  getMaterialWettableFactor,
+} from '../diy';
 import type {
   BakedRocketSpec,
   DiyConfig,
   Loadout,
   LoadoutEvaluation,
   MassAeroScratch,
-  PartMaterial,
   ResolvedLoadout,
   StabilityLevel,
   WeatherProfile,
 } from '../types/contracts';
 
 const C = PHYSICS_CONSTANTS;
-const DEG2RAD = Math.PI / 180;
 
-function clampLocal(value: number, min: number, max: number): number {
-  return value < min ? min : value > max ? max : value;
-}
+export { computeConservedAirTail, getMaterialWettableFactor };
 
 export function classifyStability(sm: number): StabilityLevel {
   if (sm > C.SM_GREEN_MIN) return 'green';
@@ -64,219 +59,16 @@ export function createMassAeroScratch(): MassAeroScratch {
   };
 }
 
-export function getMaterialWettableFactor(material?: PartMaterial): number {
-  if (material === 'paper') return 1.0;
-  if (material === 'balsa') return C.WET_BALSA_FACTOR;
-  return 0;
-}
-
 /**
- * Area-conserved air tail time constant (v1.5 §3.3).
- * At reference 10mm bore (A_NOZ_REF), tauTail === 0.03s and duration === 0.06s (100% M1 equivalent).
- */
-export function computeConservedAirTail(nozzleAreaM2: number): {
-  readonly tauSec: number;
-  readonly durationSec: number;
-} {
-  const safeArea = Math.max(1e-12, nozzleAreaM2);
-  const tauSec = clampLocal(
-    C.AIR_TAIL_TAU * (C.A_NOZ_REF / safeArea),
-    C.AIR_TAIL_TAU_MIN,
-    C.AIR_TAIL_TAU_MAX
-  );
-  return {
-    tauSec,
-    durationSec: 2 * tauSec,
-  };
-}
-
-/**
- * Build a default M1-equivalent BakedRocketSpec (with Slice 0-1 weather & waterproof/rail support).
- * Slice 2 will plug in the full src/diy/ modifier pipeline on top of this same BakedRocketSpec contract.
+ * Single-source-of-truth wrapper delegating directly to src/diy/ bakeRocketSpec.
  */
 export function createDefaultBakedSpec(
-  loadout: Loadout,
+  _loadout: Loadout,
   resolved: ResolvedLoadout,
   weather?: WeatherProfile,
   diyPatch?: Partial<DiyConfig>
 ): BakedRocketSpec {
-  const { bottle, nose, fins, nozzle, avionics } = resolved;
-
-  const diy: DiyConfig = {
-    ...DEFAULT_DIY_CONFIG,
-    ...(diyPatch ?? {}),
-  };
-
-  // Clamp basic DIY bounds safely
-  const ballastMassKg = clampLocal(
-    diy.ballastMassKg,
-    DIY_BOUNDS.ballast.minKg,
-    DIY_BOUNDS.ballast.maxKg
-  );
-  const ballastS = clampLocal(
-    diy.ballastS,
-    DIY_BOUNDS.ballast.minS,
-    DIY_BOUNDS.ballast.maxS
-  );
-  const finScale = clampLocal(
-    diy.finScale,
-    DIY_BOUNDS.fin.minScale,
-    DIY_BOUNDS.fin.maxScale
-  );
-  const wingIncDeg = clampLocal(
-    diy.wingIncDeg,
-    DIY_BOUNDS.fin.wingIncMinDeg,
-    DIY_BOUNDS.fin.wingIncMaxDeg
-  );
-  const trimDeg = clampLocal(
-    diy.trimDeg,
-    DIY_BOUNDS.fin.trimMinDeg,
-    DIY_BOUNDS.fin.trimMaxDeg
-  );
-  const tapeWraps = (diy.tapeWraps === 1 || diy.tapeWraps === 2
-    ? diy.tapeWraps
-    : 0) as 0 | 1 | 2;
-  const waterproofTape = Boolean(diy.waterproofTape);
-  const launchRailLengthM = clampLocal(
-    diy.launchRailLengthM,
-    DIY_BOUNDS.launchRail.minM,
-    DIY_BOUNDS.launchRail.maxM
-  );
-
-  const propellant = getPropellant(diy.propellantId);
-
-  const nozzleDiameterMm =
-    diy.nozzleBoreMm !== null && Number.isFinite(diy.nozzleBoreMm)
-      ? clampLocal(
-          diy.nozzleBoreMm,
-          nozzle.boreMinMm ?? DIY_BOUNDS.nozzleBore.minMm,
-          nozzle.boreMaxMm ?? DIY_BOUNDS.nozzleBore.maxMm
-        )
-      : nozzle.diameterMm;
-
-  const nozzleRadius = nozzleDiameterMm * 0.001 * 0.5;
-  const nozzleAreaM2 = Math.PI * nozzleRadius * nozzleRadius;
-  const airTail = computeConservedAirTail(nozzleAreaM2);
-
-  const radius = bottle.diameterM * 0.5;
-  const areaRef = Math.PI * radius * radius;
-  const volumeM3 = bottle.volumeL * 0.001;
-
-  // Tape reinforcement & waterproofing mass/drag/pressure adjustments
-  const tapeMassKg =
-    tapeWraps * DIY_BOUNDS.tape.massPerWrapKg +
-    (waterproofTape ? DIY_BOUNDS.tape.waterproofMassKg : 0);
-  const tapeCdAdd = tapeWraps * DIY_BOUNDS.tape.cdAddPerWrap;
-  const tapePSafeBonus = DIY_BOUNDS.tape.pSafeBonusBar[tapeWraps] ?? 0;
-  const splitProbMult = Math.max(
-    0.1,
-    1 - tapeWraps * DIY_BOUNDS.tape.splitProbReductionPerWrap
-  );
-
-  const weatherPSafeMult = weather ? weather.pSafeMult : 1.0;
-  const weatherPSafeDelta = weather ? weather.pSafeDeltaBar : 0;
-
-  const basePSafeWithWeather =
-    bottle.pSafeBar * weatherPSafeMult + weatherPSafeDelta + tapePSafeBonus;
-  const pSafeEffBar = Math.max(C.MIN_PRESSURE_BAR, basePSafeWithWeather);
-  const pressureShift = pSafeEffBar - bottle.pSafeBar;
-  const pBurstEffBar = Math.max(pSafeEffBar + 0.25, bottle.pBurstBar + pressureShift);
-
-  const finsMassKg = fins.mass * finScale;
-  const baseDryMassKg =
-    bottle.mass +
-    nose.mass +
-    finsMassKg +
-    nozzle.mass +
-    avionics.mass +
-    ballastMassKg +
-    tapeMassKg;
-
-  const noseWettableFactor = getMaterialWettableFactor(nose.material);
-  const finWettableFactor = getMaterialWettableFactor(fins.material);
-  const hasWettablePart = noseWettableFactor > 0 || finWettableFactor > 0;
-  const waterproofFactor = waterproofTape ? C.WET_WATERPROOF_FACTOR : 1.0;
-
-  const cdBase = Math.max(C.CD_MIN, (bottle.cd0 + tapeCdAdd) * (1 + nose.cdMod));
-
-  return {
-    loadout: { ...loadout },
-    resolved,
-    diy: {
-      ballastMassKg,
-      ballastS,
-      finScale,
-      wingIncDeg,
-      trimDeg,
-      nozzleBoreMm: diy.nozzleBoreMm,
-      tapeWraps,
-      waterproofTape,
-      propellantId: propellant.id,
-      launchRailLengthM,
-    },
-    propellant,
-
-    bottleMassKg: bottle.mass,
-    noseMassKg: nose.mass,
-    finsMassKg,
-    nozzleMassKg: nozzle.mass,
-    avionicsMassKg: avionics.mass,
-    ballastMassKg,
-    ballastS,
-    tapeMassKg,
-    tapeS: DIY_BOUNDS.tape.sTape,
-    baseDryMassKg,
-
-    volumeM3,
-    lengthM: bottle.lengthM,
-    diameterM: bottle.diameterM,
-    areaRef,
-    waterRange: bottle.waterRange,
-    anchors: bottle.anchors,
-
-    noseWettableFactor,
-    finWettableFactor,
-    hasWettablePart,
-    waterproofFactor,
-
-    nozzleDiameterMm,
-    nozzleAreaM2,
-    nozzleLeakLoss: nozzle.leakLoss,
-    nozzleThrustBoost: nozzle.thrustBoost,
-    nozzleCdEff: C.C_NOZZLE * propellant.nozzleCdMod,
-    propellantDensityKgM3: propellant.densityKgM3,
-    chemPressureBar: propellant.chemPressureBar,
-    airTailTauSec: airTail.tauSec,
-    airTailDurationSec: airTail.durationSec,
-
-    pSafeEffBar,
-    pBurstEffBar,
-    canSplit: bottle.canSplit,
-    splitProbMult,
-    qBreakBasePa: fins.qBreak,
-
-    cdBase,
-    copShift: nose.copShift,
-    areaFinBase: fins.areaFin * finScale,
-    areaWingBase: fins.areaWing * finScale,
-    arEffBase: fins.arEff,
-    wingIncRad: wingIncDeg * DEG2RAD,
-    trimRad: trimDeg * DEG2RAD,
-    launchRailLengthM,
-
-    hasPitchControl: avionics.hasPitchControl,
-    hasStage2: avionics.hasStage2,
-    ctrlTorqueBase: avionics.ctrlTorqueBase,
-    ctrlTorqueQ: avionics.ctrlTorqueQ,
-    gyroDamping: avionics.gyroDamping,
-    activeTrimDragFactor: avionics.activeTrimDragFactor,
-    glideArBonus: avionics.glideArBonus,
-    stage2AreaWing: avionics.stage2AreaWing,
-    stage2AreaCap: avionics.stage2AreaCap,
-    stage2ArEff: avionics.stage2ArEff,
-    stage2ArEffPerfect: avionics.stage2ArEffPerfect,
-    noseFragile: nose.fragile,
-  };
+  return bakeRocketSpec(resolved, diyPatch, undefined, weather);
 }
 
 /**
@@ -339,7 +131,8 @@ export function computeMassAeroMetricsInto(
   const sCoM = totalMass > 0 ? weightedSum / totalMass : 0.5;
 
   // Wetness reduces effective fin area & structural qBreak for paper/balsa fins
-  const finAreaWetMult = finWet > 0 ? Math.max(0.1, 1 - C.WET_FIN_AREA_LOSS * finWet) : 1.0;
+  const finAreaWetMult =
+    finWet > 0 ? Math.max(0.1, 1 - C.WET_FIN_AREA_LOSS * finWet) : 1.0;
   const activeAreaFin = finBroken
     ? spec.areaFinBase * C.FIN_SNAP_RESIDUAL_RATIO
     : spec.areaFinBase * finAreaWetMult;
@@ -396,7 +189,8 @@ export function computeMassAeroMetricsInto(
   const momentOfInertia = iSum > C.I_MIN ? iSum : C.I_MIN;
 
   const qBreakEff = Number.isFinite(spec.qBreakBasePa)
-    ? spec.qBreakBasePa * (finWet > 0 ? Math.max(0.1, 1 - C.WET_QBREAK_LOSS * finWet) : 1.0)
+    ? spec.qBreakBasePa *
+      (finWet > 0 ? Math.max(0.1, 1 - C.WET_QBREAK_LOSS * finWet) : 1.0)
     : Number.POSITIVE_INFINITY;
 
   const maxPartWet = noseWet > finWet ? noseWet : finWet;
@@ -428,14 +222,7 @@ export function computeMassAeroMetrics(
   stageDeployed: boolean,
   stageDeployPerfect: boolean
 ): MassAeroMetrics {
-  const loadout: Loadout = {
-    bottle: resolved.bottle.id,
-    nose: resolved.nose.id,
-    fins: resolved.fins.id,
-    nozzle: resolved.nozzle.id,
-    avionics: resolved.avionics.id,
-  };
-  const spec = createDefaultBakedSpec(loadout, resolved);
+  const spec = bakeRocketSpec(resolved);
   const scratch = createMassAeroScratch();
   computeMassAeroMetricsInto(
     spec,
@@ -451,7 +238,7 @@ export function computeMassAeroMetrics(
 
 /**
  * Evaluate a loadout statically (for Workshop preview or Launchpad readout).
- * Default fillRatio = 0 (coasting/dry state, which governs 98% of flight aerodynamics).
+ * Reuses the exact same bakeRocketSpec pipeline as initFlight so preview and launch are 100% identical.
  */
 export function evaluateLoadout(
   loadout: Loadout,
@@ -460,7 +247,7 @@ export function evaluateLoadout(
   diyPatch?: Partial<DiyConfig>
 ): LoadoutEvaluation {
   const resolved = resolveLoadout(loadout);
-  const spec = createDefaultBakedSpec(loadout, resolved, weather, diyPatch);
+  const spec = bakeRocketSpec(resolved, diyPatch, undefined, weather);
   const clampedFill = Math.max(0, Math.min(C.MAX_FILL_RATIO, fillRatio));
   const waterMass = spec.volumeM3 * clampedFill * spec.propellantDensityKgM3;
 

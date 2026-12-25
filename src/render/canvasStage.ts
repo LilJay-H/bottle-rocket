@@ -126,10 +126,10 @@ export class CanvasStage {
       const rocketY = snapshot.phase === 'launchpad' ? 0.25 : snapshot.y + 0.18;
       const pos = this.camera.worldToScreen(snapshot.x, rocketY);
       const { bottle } = snapshot.resolvedLoadout;
-      const inRedZone = snapshot.currentPressureBar > bottle.pSafeBar;
+      const inRedZone = (snapshot.effectivePressureBar ?? snapshot.currentPressureBar) > snapshot.evaluation.pSafeBar;
       const overRatio = inRedZone
-        ? (snapshot.currentPressureBar - bottle.pSafeBar) /
-          Math.max(1e-6, bottle.pBurstBar - bottle.pSafeBar)
+        ? ((snapshot.effectivePressureBar ?? snapshot.currentPressureBar) - snapshot.evaluation.pSafeBar) /
+          Math.max(1e-6, snapshot.evaluation.pBurstBar - snapshot.evaluation.pSafeBar)
         : 0;
 
       // Minimum visual size so rocket remains clearly readable when zoomed out at 550m
@@ -142,6 +142,8 @@ export class CanvasStage {
       this.rocketRenderer.drawRocketLocal(this.ctx, {
         resolved: snapshot.resolvedLoadout,
         waterRatio: snapshot.waterRatio,
+        wetness: snapshot.wetness,
+        fluid: snapshot.diy?.propellantId,
         finBroken: snapshot.finBroken,
         isSplit: snapshot.isSplit,
         stageDeployed: snapshot.stageDeployed,
