@@ -1,3 +1,4 @@
+import { PadControls } from './padControls';
 import type { GameActions, SimSnapshot } from '../types/contracts';
 import { Camera2D } from './camera2d';
 import { EffectsManager } from './effectsManager';
@@ -6,7 +7,7 @@ import { WorldRenderer } from './worldRenderer';
 
 /**
  * Full-bleed Canvas 2D stage for Launchpad, Flight, and Result phases.
- * Strictly read-only on SimSnapshot; mouse drag only emits GameActions.setAngle.
+ * Strictly read-only on SimSnapshot; pad controls only emit GameActions.
  */
 export class CanvasStage {
   readonly camera = new Camera2D();
@@ -16,9 +17,8 @@ export class CanvasStage {
 
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly actions: GameActions;
+  readonly pad: PadControls;
   private animTime = 0;
-  private draggingAngle = false;
   private lastPhase = '';
 
   constructor(canvas: HTMLCanvasElement, actions: GameActions) {
@@ -26,47 +26,7 @@ export class CanvasStage {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Failed to acquire 2D canvas context');
     this.ctx = ctx;
-    this.actions = actions;
-
-    this.bindPointerEvents();
-  }
-
-  private bindPointerEvents(): void {
-    const updateAngleFromPointer = (clientX: number, clientY: number) => {
-      const rect = this.canvas.getBoundingClientRect();
-      const sx = clientX - rect.left;
-      const sy = clientY - rect.top;
-      const world = this.camera.screenToWorld(sx, sy);
-      const dx = Math.max(0.05, world.x);
-      const dy = Math.max(0.05, world.y - 0.25);
-      const deg = Math.round((Math.atan2(dy, dx) * 180) / Math.PI);
-      this.actions.setAngle(deg);
-    };
-
-    this.canvas.addEventListener('pointerdown', (e) => {
-      if (this.lastPhase !== 'launchpad') return;
-      const rect = this.canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const padScreen = this.camera.worldToScreen(0, 0.25);
-      const dist = Math.hypot(sx - padScreen.x, sy - padScreen.y);
-      if (dist < 180) {
-        this.draggingAngle = true;
-        this.canvas.setPointerCapture(e.pointerId);
-        updateAngleFromPointer(e.clientX, e.clientY);
-      }
-    });
-
-    this.canvas.addEventListener('pointermove', (e) => {
-      if (!this.draggingAngle) return;
-      updateAngleFromPointer(e.clientX, e.clientY);
-    });
-
-    const endDrag = () => {
-      this.draggingAngle = false;
-    };
-    this.canvas.addEventListener('pointerup', endDrag);
-    this.canvas.addEventListener('pointercancel', endDrag);
+    this.pad = new PadControls(canvas, actions);
   }
 
   resize(): { width: number; height: number } {
@@ -88,6 +48,8 @@ export class CanvasStage {
   }
 
   render(snapshot: SimSnapshot, dt: number): void {
+    const onPad = snapshot.phase === 'launchpad';
+    if (!onPad) this.pad.cancel();
     this.animTime += dt;
     const { width, height } = this.resize();
 
@@ -134,11 +96,12 @@ export class CanvasStage {
 
       // Minimum visual size so rocket remains clearly readable when zoomed out at 550m
       const minScale = 46 / bottle.lengthM;
-      const scalePxPerM = Math.max(minScale, this.camera.pixelsPerMeter * 2.4);
+      const scalePxPerM = onPad ? this.pad.setup(snapshot, pos) : Math.max(minScale, this.camera.pixelsPerMeter * 2.4);
 
       this.ctx.save();
       this.ctx.translate(pos.x, pos.y);
       this.ctx.rotate(-snapshot.theta);
+      if (onPad) this.pad.center(this.ctx);
       this.rocketRenderer.drawRocketLocal(this.ctx, {
         resolved: snapshot.resolvedLoadout,
         waterRatio: snapshot.waterRatio,
@@ -154,7 +117,9 @@ export class CanvasStage {
         scalePxPerM,
         animTime: this.animTime,
       });
+      if (onPad) this.pad.drawSurface(this.ctx, snapshot);
       this.ctx.restore();
+      if (onPad) this.pad.drawPump(this.ctx, snapshot);
     }
 
     // Draw particles & floating banners

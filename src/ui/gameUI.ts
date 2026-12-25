@@ -363,7 +363,17 @@ export class GameUI {
       this.actions.setTargetPressure(Number(this.pressureSlider.value));
     });
 
-    this.pumpBtn.addEventListener('click', () => this.actions.pumpOnce());
+    this.pumpBtn.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      this.pumpBtn.setPointerCapture(e.pointerId);
+      this.stage.pad.startPump('button');
+    });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      this.pumpBtn.addEventListener(event, () => this.stage.pad.stopPump('button'));
+    }
+    this.pumpBtn.addEventListener('click', e => {
+      if (e.detail === 0) this.actions.pumpOnce();
+    });
     this.launchBtn.addEventListener('click', () => this.actions.startLaunch(false));
     this.skipLandingBtn.addEventListener('click', () => this.actions.skipLanding());
 
@@ -381,7 +391,7 @@ export class GameUI {
         }
       } else if (e.code === 'KeyP') {
         if (!e.repeat) {
-          this.actions.pumpOnce();
+          this.stage.pad.startPump('keyboard');
         }
       } else if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
         this.keyLeft = true;
@@ -393,6 +403,7 @@ export class GameUI {
     });
 
     window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyP') this.stage.pad.stopPump('keyboard');
       if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
         this.keyLeft = false;
         syncPitch();
@@ -417,6 +428,7 @@ export class GameUI {
     this.stageScreen.classList.toggle('hidden', inWorkshop);
 
     if (inWorkshop) {
+      this.stage.pad.cancel();
       this.renderWorkshop(snapshot);
     } else {
       this.stage.render(snapshot, dt);

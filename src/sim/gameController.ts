@@ -524,9 +524,9 @@ export class GameController implements GameActions {
   pumpOnce(): void {
     if (this.phase !== 'launchpad' || this.isQuickPumping) return;
     const { pSafeEff, pBurstEff, chemBar } = this.getCurrentPressureBounds();
-    const stepBar = Math.max(0.25, (pBurstEff - 1.0) / 14);
+    const stepBar = 0.1;
     const nextPressure = clamp(
-      Math.round((this.saveData.lastLaunchParams.targetPressureBar + stepBar) * 20) / 20,
+      Math.round((this.saveData.lastLaunchParams.targetPressureBar + stepBar) * 1000) / 1000,
       C.MIN_PRESSURE_BAR,
       pBurstEff
     );
