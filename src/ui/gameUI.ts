@@ -1,0 +1,711 @@
+import {
+  MILESTONES,
+  PARTS_BY_SLOT,
+  SLOT_LABELS,
+  SLOT_ORDER,
+} from '../catalog';
+import { CanvasStage, RocketRenderer } from '../render';
+import type {
+  AnyPart,
+  GameActions,
+  PartSlot,
+  SimSnapshot,
+} from '../types/contracts';
+
+const PHASE_LABELS: Record<string, string> = {
+  workshop: '工坊组装',
+  launchpad: '发射台待命',
+  flight: '飞行中',
+  result: '落地结算',
+};
+
+const STABILITY_TEXT = {
+  green: '绿灯 · 稳定',
+  yellow: '黄灯 · 略飘/灵敏',
+  red: '红灯 · 失稳翻车',
+} as const;
+
+export class GameUI {
+  private readonly root: HTMLElement;
+  private readonly actions: GameActions;
+  private readonly workshopRocketRenderer = new RocketRenderer();
+
+  private readonly workshopScreen: HTMLElement;
+  private readonly stageScreen: HTMLElement;
+  private readonly workshopCanvas: HTMLCanvasElement;
+  private readonly workshopCtx: CanvasRenderingContext2D;
+  readonly stage: CanvasStage;
+
+  // Workshop refs
+  private readonly moneyEl: HTMLElement;
+  private readonly bestEl: HTMLElement;
+  private readonly msProgressEl: HTMLElement;
+  private readonly slotButtons = new Map<PartSlot, HTMLButtonElement>();
+  private readonly partsListEl: HTMLElement;
+  private readonly comMarkerEl: HTMLElement;
+  private readonly copMarkerEl: HTMLElement;
+  private readonly stabilityBadgeEl: HTMLElement;
+  private readonly specMassEl: HTMLElement;
+  private readonly specPressureEl: HTMLElement;
+  private readonly specAvionicsEl: HTMLElement;
+
+  // Stage / Launchpad / Flight refs
+  private readonly hudPhaseEl: HTMLElement;
+  private readonly hudDistanceEl: HTMLElement;
+  private readonly hudAltitudeEl: HTMLElement;
+  private readonly hudWindEl: HTMLElement;
+  private readonly hudMoneyEl: HTMLElement;
+  private readonly windToastEl: HTMLElement;
+  private readonly launchpadDeckEl: HTMLElement;
+  private readonly flightBottomEl: HTMLElement;
+  private readonly controlsHintEl: HTMLElement;
+  private readonly skipLandingBtn: HTMLButtonElement;
+  private readonly backToWorkshopTopBtn: HTMLButtonElement;
+
+  private readonly angleSlider: HTMLInputElement;
+  private readonly angleValEl: HTMLElement;
+  private readonly waterSlider: HTMLInputElement;
+  private readonly waterValEl: HTMLElement;
+  private readonly waterTipEl: HTMLElement;
+  private readonly pressureSlider: HTMLInputElement;
+  private readonly pressureValEl: HTMLElement;
+  private readonly pressureTipEl: HTMLElement;
+  private readonly pressureFillEl: HTMLElement;
+  private readonly pressureSafeMarkEl: HTMLElement;
+  private readonly pumpBtn: HTMLButtonElement;
+  private readonly launchBtn: HTMLButtonElement;
+
+  // Result modal refs
+  private readonly resultOverlayEl: HTMLElement;
+  private readonly resultDistanceEl: HTMLElement;
+  private readonly resultTitleEl: HTMLElement;
+  private readonly resultDiagnosisEl: HTMLElement;
+  private readonly resultRewardEl: HTMLElement;
+  private readonly resultMetaEl: HTMLElement;
+
+  // Dirty-check keys to avoid unnecessary DOM rebuilds at 60fps
+  private lastPartsRenderKey = '';
+  private lastResultRef: unknown = null;
+  private animTime = 0;
+
+  // Keyboard pitch tracking
+  private keyLeft = false;
+  private keyRight = false;
+
+  constructor(root: HTMLElement, actions: GameActions) {
+    this.root = root;
+    this.actions = actions;
+
+    this.root.innerHTML = `
+      <div class="app-root">
+        <section class="workshop-screen" id="workshop-screen">
+          <header class="top-bar">
+            <div class="brand">
+              <span>Bottle Rocket</span>
+              <span class="brand-tag">水火箭实验手账</span>
+            </div>
+            <div class="stats-strip">
+              <div class="stat-pill stat-money" id="ws-money">$10</div>
+              <div class="stat-pill" id="ws-best">最佳 0.0m</div>
+              <div class="stat-pill" id="ws-ms">地标 0/6</div>
+              <button class="btn btn-sm" id="btn-reset-save" type="button">重置存档</button>
+            </div>
+          </header>
+
+          <div class="workshop-body">
+            <div class="workshop-left">
+              <div class="slot-tabs" id="slot-tabs"></div>
+              <div class="parts-list" id="parts-list"></div>
+            </div>
+
+            <div class="workshop-right">
+              <div class="preview-card" id="preview-card">
+                <canvas class="preview-canvas" id="workshop-canvas"></canvas>
+                <div class="stability-row">
+                  <div class="stability-badge" data-testid="stability-badge" id="stability-badge"></div>
+                </div>
+                <div class="marker-tag marker-com" data-testid="com-marker" id="com-marker">重心 CoM</div>
+                <div class="marker-tag marker-cop" data-testid="cop-marker" id="cop-marker">风压 CoP</div>
+                <div class="legend-bar">
+                  黄圈(重心) 在 蓝羽(风压) 前面，像羽毛球一样头重尾轻才不打转！
+                </div>
+              </div>
+
+              <div class="workshop-footer">
+                <div class="spec-grid">
+                  <div><span class="spec-label">空重</span><span id="spec-mass">0g</span></div>
+                  <div><span class="spec-label">耐压</span><span id="spec-pressure">3.5 / 4.8 bar</span></div>
+                  <div><span class="spec-label">空控</span><span id="spec-avionics">无</span></div>
+                </div>
+                <button class="btn btn-primary" data-testid="btn-to-launchpad" id="btn-to-launchpad" type="button">
+                  前往发射台 →
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="stage-screen hidden" id="stage-screen">
+          <canvas class="stage-canvas" id="stage-canvas"></canvas>
+
+          <div class="hud-top">
+            <div class="hud-group">
+              <div class="hud-chip" data-testid="hud-phase" id="hud-phase">发射台待命</div>
+              <div class="hud-chip" data-testid="hud-distance" id="hud-distance">距离 0.0 m</div>
+              <div class="hud-chip" data-testid="hud-altitude" id="hud-altitude">高度 0.0 m</div>
+              <div class="hud-chip" data-testid="hud-wind" id="hud-wind">风速 0.0 m/s</div>
+            </div>
+            <div class="hud-group">
+              <div class="hud-chip" id="hud-money">$10</div>
+              <button class="btn btn-sm" id="btn-top-workshop" type="button">← 回工坊</button>
+            </div>
+          </div>
+
+          <div class="wind-toast hidden" id="wind-toast">
+            <span>起风了！注意发射台风向袋</span>
+            <button class="btn btn-sm" id="btn-dismiss-wind" type="button">知道了</button>
+          </div>
+
+          <div class="launchpad-deck" id="launchpad-deck">
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>发射仰角（可拖拽箭体）</span>
+                <span id="angle-val">45°</span>
+              </div>
+              <input type="range" min="15" max="85" step="1" value="45" data-testid="slider-angle" id="slider-angle" />
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>注水量（推荐 25%~45%）</span>
+                <span id="water-val">35%</span>
+              </div>
+              <input type="range" min="0" max="80" step="1" value="35" data-testid="slider-water" id="slider-water" />
+              <div class="slider-tip" id="water-tip">推力均衡区间</div>
+            </div>
+
+            <div class="slider-row">
+              <div class="slider-head">
+                <span>目标气压</span>
+                <span id="pressure-val">3.5 bar</span>
+              </div>
+              <input type="range" min="1.0" max="4.8" step="0.1" value="3.5" data-testid="slider-pressure" id="slider-pressure" />
+              <div class="pressure-meter">
+                <div class="pressure-safe-mark" id="pressure-safe-mark"></div>
+                <div class="pressure-fill" id="pressure-fill"></div>
+              </div>
+              <div class="slider-tip" id="pressure-tip">安全气压</div>
+            </div>
+
+            <div class="launchpad-actions">
+              <button class="btn" data-testid="btn-pump" id="btn-pump" type="button">打气 [P]</button>
+              <button class="btn btn-primary" data-testid="btn-launch" id="btn-launch" type="button">点火发射 [Space]</button>
+            </div>
+          </div>
+
+          <div class="flight-bottom hidden" id="flight-bottom">
+            <div class="controls-hint hidden" data-testid="hud-controls-hint" id="hud-controls-hint"></div>
+            <button class="btn btn-sm" data-testid="btn-skip-landing" id="btn-skip-landing" type="button">立即结算</button>
+          </div>
+
+          <div class="result-overlay hidden" id="result-overlay">
+            <div class="result-card">
+              <div class="result-distance" data-testid="result-distance" id="result-distance">0.0 m</div>
+              <div class="result-title" data-testid="result-title" id="result-title">初出茅庐</div>
+              <div class="result-diagnosis" data-testid="result-diagnosis" id="result-diagnosis"></div>
+              <div class="result-reward" data-testid="result-reward" id="result-reward"></div>
+              <div class="result-meta" id="result-meta"></div>
+              <div class="result-actions">
+                <button class="btn btn-primary" data-testid="btn-retry" id="btn-retry" type="button">一键再发 [Space]</button>
+                <button class="btn" data-testid="btn-workshop" id="btn-workshop" type="button">回工坊改装</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    const q = <T extends HTMLElement>(id: string): T => {
+      const el = this.root.querySelector<T>(`#${id}`);
+      if (!el) throw new Error(`Missing UI element #${id}`);
+      return el;
+    };
+
+    this.workshopScreen = q('workshop-screen');
+    this.stageScreen = q('stage-screen');
+    this.workshopCanvas = q<HTMLCanvasElement>('workshop-canvas');
+    const wCtx = this.workshopCanvas.getContext('2d');
+    if (!wCtx) throw new Error('Failed to get workshop canvas context');
+    this.workshopCtx = wCtx;
+    this.stage = new CanvasStage(q<HTMLCanvasElement>('stage-canvas'), actions);
+
+    this.moneyEl = q('ws-money');
+    this.bestEl = q('ws-best');
+    this.msProgressEl = q('ws-ms');
+    this.partsListEl = q('parts-list');
+    this.comMarkerEl = q('com-marker');
+    this.copMarkerEl = q('cop-marker');
+    this.stabilityBadgeEl = q('stability-badge');
+    this.specMassEl = q('spec-mass');
+    this.specPressureEl = q('spec-pressure');
+    this.specAvionicsEl = q('spec-avionics');
+
+    this.hudPhaseEl = q('hud-phase');
+    this.hudDistanceEl = q('hud-distance');
+    this.hudAltitudeEl = q('hud-altitude');
+    this.hudWindEl = q('hud-wind');
+    this.hudMoneyEl = q('hud-money');
+    this.windToastEl = q('wind-toast');
+    this.launchpadDeckEl = q('launchpad-deck');
+    this.flightBottomEl = q('flight-bottom');
+    this.controlsHintEl = q('hud-controls-hint');
+    this.skipLandingBtn = q<HTMLButtonElement>('btn-skip-landing');
+    this.backToWorkshopTopBtn = q<HTMLButtonElement>('btn-top-workshop');
+
+    this.angleSlider = q<HTMLInputElement>('slider-angle');
+    this.angleValEl = q('angle-val');
+    this.waterSlider = q<HTMLInputElement>('slider-water');
+    this.waterValEl = q('water-val');
+    this.waterTipEl = q('water-tip');
+    this.pressureSlider = q<HTMLInputElement>('slider-pressure');
+    this.pressureValEl = q('pressure-val');
+    this.pressureTipEl = q('pressure-tip');
+    this.pressureFillEl = q('pressure-fill');
+    this.pressureSafeMarkEl = q('pressure-safe-mark');
+    this.pumpBtn = q<HTMLButtonElement>('btn-pump');
+    this.launchBtn = q<HTMLButtonElement>('btn-launch');
+
+    this.resultOverlayEl = q('result-overlay');
+    this.resultDistanceEl = q('result-distance');
+    this.resultTitleEl = q('result-title');
+    this.resultDiagnosisEl = q('result-diagnosis');
+    this.resultRewardEl = q('result-reward');
+    this.resultMetaEl = q('result-meta');
+
+    this.buildSlotTabs(q('slot-tabs'));
+    this.bindEvents();
+  }
+
+  private buildSlotTabs(container: HTMLElement): void {
+    container.innerHTML = '';
+    for (const slot of SLOT_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'slot-tab';
+      btn.dataset.testid = `slot-${slot}`;
+      btn.textContent = SLOT_LABELS[slot];
+      btn.addEventListener('click', () => this.actions.selectSlot(slot));
+      container.appendChild(btn);
+      this.slotButtons.set(slot, btn);
+    }
+  }
+
+  private bindEvents(): void {
+    this.root
+      .querySelector('#btn-to-launchpad')
+      ?.addEventListener('click', () => this.actions.goToLaunchpad());
+    this.root
+      .querySelector('#btn-top-workshop')
+      ?.addEventListener('click', () => this.actions.goToWorkshop());
+    this.root
+      .querySelector('#btn-workshop')
+      ?.addEventListener('click', () => this.actions.goToWorkshop());
+    this.root
+      .querySelector('#btn-retry')
+      ?.addEventListener('click', () => this.actions.retry());
+    this.root
+      .querySelector('#btn-dismiss-wind')
+      ?.addEventListener('click', () => this.actions.dismissWindNotice());
+    this.root
+      .querySelector('#btn-reset-save')
+      ?.addEventListener('click', () => this.actions.resetSave());
+
+    this.angleSlider.addEventListener('input', () => {
+      this.actions.setAngle(Number(this.angleSlider.value));
+    });
+    this.waterSlider.addEventListener('input', () => {
+      this.actions.setFillRatio(Number(this.waterSlider.value) / 100);
+    });
+    this.pressureSlider.addEventListener('input', () => {
+      this.actions.setTargetPressure(Number(this.pressureSlider.value));
+    });
+
+    this.pumpBtn.addEventListener('click', () => this.actions.pumpOnce());
+    this.launchBtn.addEventListener('click', () => this.actions.startLaunch(false));
+    this.skipLandingBtn.addEventListener('click', () => this.actions.skipLanding());
+
+    const syncPitch = () => {
+      const val = (this.keyLeft ? 1 : 0) - (this.keyRight ? 1 : 0);
+      this.actions.setPitchInput(val as -1 | 0 | 1);
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) {
+          this.actions.triggerSpace();
+        }
+      } else if (e.code === 'KeyP') {
+        if (!e.repeat) {
+          this.actions.pumpOnce();
+        }
+      } else if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+        this.keyLeft = true;
+        syncPitch();
+      } else if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+        this.keyRight = true;
+        syncPitch();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') {
+        this.keyLeft = false;
+        syncPitch();
+      } else if (e.code === 'KeyD' || e.code === 'ArrowRight') {
+        this.keyRight = false;
+        syncPitch();
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      this.keyLeft = false;
+      this.keyRight = false;
+      this.actions.setPitchInput(0);
+    });
+  }
+
+  render(snapshot: SimSnapshot, dt: number): void {
+    this.animTime += dt;
+
+    const inWorkshop = snapshot.phase === 'workshop';
+    this.workshopScreen.classList.toggle('hidden', !inWorkshop);
+    this.stageScreen.classList.toggle('hidden', inWorkshop);
+
+    if (inWorkshop) {
+      this.renderWorkshop(snapshot);
+    } else {
+      this.stage.render(snapshot, dt);
+      this.renderStageHUD(snapshot);
+    }
+  }
+
+  private renderWorkshop(snapshot: SimSnapshot): void {
+    const { economy, evaluation, resolvedLoadout, activeSlot } = snapshot;
+
+    this.moneyEl.textContent = `$${economy.money}`;
+    this.bestEl.textContent = `最佳 ${economy.bestDistance.toFixed(1)}m`;
+    this.msProgressEl.textContent = `地标 ${economy.reachedMilestones.length}/${MILESTONES.length}`;
+
+    // Slot tabs highlight
+    for (const [slot, btn] of this.slotButtons) {
+      btn.classList.toggle('active', slot === activeSlot);
+    }
+
+    // Rebuild part cards only when relevant state changes
+    const renderKey = [
+      activeSlot,
+      economy.money,
+      economy.unlockedIds.join(','),
+      JSON.stringify(snapshot.loadout),
+    ].join('|');
+
+    if (renderKey !== this.lastPartsRenderKey) {
+      this.lastPartsRenderKey = renderKey;
+      this.renderPartsList(snapshot);
+    }
+
+    // Stability badge
+    const evalShown = snapshot.hoverEvaluation ?? evaluation;
+    const isHover = Boolean(snapshot.hoverEvaluation);
+    this.stabilityBadgeEl.className = `stability-badge stability-${evalShown.stability}`;
+    this.stabilityBadgeEl.textContent = `${isHover ? '[预览] ' : ''}${
+      STABILITY_TEXT[evalShown.stability]
+    } (SM ${evalShown.sm >= 0 ? '+' : ''}${evalShown.sm.toFixed(2)})`;
+
+    // Footer specs
+    this.specMassEl.textContent = `${Math.round(evalShown.dryMass * 1000)}g`;
+    this.specPressureEl.textContent = `${resolvedLoadout.bottle.pSafeBar.toFixed(
+      1
+    )} / ${resolvedLoadout.bottle.pBurstBar.toFixed(1)} bar`;
+    this.specAvionicsEl.textContent = resolvedLoadout.avionics.name;
+
+    // Render blueprint canvas & position CoM/CoP DOM markers
+    const rect = this.workshopCanvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(240, Math.floor(rect.width));
+    const h = Math.max(200, Math.floor(rect.height));
+    if (
+      this.workshopCanvas.width !== Math.floor(w * dpr) ||
+      this.workshopCanvas.height !== Math.floor(h * dpr)
+    ) {
+      this.workshopCanvas.width = Math.floor(w * dpr);
+      this.workshopCanvas.height = Math.floor(h * dpr);
+    }
+    this.workshopCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const { comPx, copPx } = this.workshopRocketRenderer.drawWorkshopPreview(
+      this.workshopCtx,
+      snapshot,
+      w,
+      h,
+      this.animTime
+    );
+
+    this.comMarkerEl.style.left = `${Math.round(comPx.x)}px`;
+    this.comMarkerEl.style.top = `${Math.round(comPx.y)}px`;
+    this.copMarkerEl.style.left = `${Math.round(copPx.x)}px`;
+    this.copMarkerEl.style.top = `${Math.round(copPx.y)}px`;
+  }
+
+  private renderPartsList(snapshot: SimSnapshot): void {
+    const parts = PARTS_BY_SLOT[snapshot.activeSlot];
+    const unlocked = new Set(snapshot.economy.unlockedIds);
+    const equippedId = snapshot.loadout[snapshot.activeSlot];
+
+    this.partsListEl.innerHTML = '';
+
+    for (const part of parts) {
+      const isOwned = unlocked.has(part.id);
+      const isEquipped = equippedId === part.id;
+      const canAfford = snapshot.economy.money >= part.price;
+
+      const card = document.createElement('div');
+      card.className = `part-card${isEquipped ? ' equipped' : ''}${
+        !isOwned && !canAfford ? ' locked-poor' : ''
+      }`;
+      card.dataset.testid = `part-${part.id}`;
+
+      const badgeClass = isEquipped
+        ? 'equipped'
+        : isOwned
+          ? 'owned'
+          : 'buyable';
+      const badgeText = isEquipped
+        ? '已装备'
+        : isOwned
+          ? '点击装备'
+          : canAfford
+            ? `购买 $${part.price}`
+            : `需 $${part.price}`;
+
+      card.innerHTML = `
+        <div class="part-header">
+          <span class="part-name">${part.name}</span>
+          <span class="part-badge ${badgeClass}">${badgeText}</span>
+        </div>
+        <div class="part-desc">${part.description}</div>
+        <div class="part-stats">${this.formatPartStats(part)}</div>
+      `;
+
+      card.addEventListener('mouseenter', () => this.actions.setHoverPart(part.id));
+      card.addEventListener('mouseleave', () => this.actions.setHoverPart(null));
+      card.addEventListener('click', () => {
+        if (isOwned) {
+          this.actions.equipPart(part.id);
+        } else if (canAfford) {
+          this.actions.buyPart(part.id);
+        }
+      });
+
+      this.partsListEl.appendChild(card);
+    }
+  }
+
+  private formatPartStats(part: AnyPart): string {
+    const chips: string[] = [`质量 ${Math.round(part.mass * 1000)}g`];
+    switch (part.slot) {
+      case 'bottle':
+        chips.push(`容积 ${part.volumeL}L`);
+        chips.push(`安全 ${part.pSafeBar} bar`);
+        chips.push(`爆瓶 ${part.pBurstBar} bar`);
+        break;
+      case 'nose':
+        chips.push(`阻力 ${part.cdMod >= 0 ? '+' : ''}${Math.round(part.cdMod * 100)}%`);
+        chips.push(`压心 ${part.copShift >= 0 ? '+' : ''}${part.copShift.toFixed(2)}`);
+        break;
+      case 'fins':
+        chips.push(`稳定面 ${(part.areaFin * 10000).toFixed(0)}cm²`);
+        if (part.areaWing > 0) chips.push(`翼面 ${(part.areaWing * 10000).toFixed(0)}cm²`);
+        chips.push(
+          Number.isFinite(part.qBreak) ? `耐压 ${part.qBreak}Pa` : '无断翼'
+        );
+        break;
+      case 'nozzle':
+        chips.push(`口径 ${part.diameterMm}mm`);
+        chips.push(`漏气 ${Math.round(part.leakLoss * 100)}%`);
+        if (part.thrustBoost > 1) {
+          chips.push(`爆发 +${Math.round((part.thrustBoost - 1) * 100)}%`);
+        }
+        break;
+      case 'avionics':
+        if (part.hasPitchControl) chips.push('A/D 控姿');
+        if (part.gyroDamping > 0) chips.push(`阻尼 ${part.gyroDamping}`);
+        if (part.hasStage2) chips.push('Space 二段滑翔');
+        break;
+    }
+    return chips.map((c) => `<span class="part-stat-chip">${c}</span>`).join('');
+  }
+
+  private renderStageHUD(snapshot: SimSnapshot): void {
+    const { phase, resolvedLoadout, launchParams } = snapshot;
+
+    this.hudPhaseEl.textContent = PHASE_LABELS[phase] ?? phase;
+    this.hudDistanceEl.textContent = `距离 ${snapshot.x.toFixed(1)} m`;
+    this.hudAltitudeEl.textContent = `高度 ${Math.max(0, snapshot.y).toFixed(1)} m`;
+
+    const w = snapshot.windSpeed;
+    const windLabel =
+      Math.abs(w) < 0.05
+        ? '无风 0.0 m/s'
+        : w > 0
+          ? `顺风 → +${w.toFixed(1)} m/s`
+          : `逆风 ← ${w.toFixed(1)} m/s`;
+    this.hudWindEl.textContent = `风速 ${windLabel}`;
+    this.hudMoneyEl.textContent = `$${snapshot.economy.money}`;
+
+    this.windToastEl.classList.toggle('hidden', !snapshot.windNoticePending);
+    this.backToWorkshopTopBtn.classList.toggle('hidden', phase === 'flight');
+
+    // Launchpad deck visibility & slider sync
+    const isPad = phase === 'launchpad';
+    this.launchpadDeckEl.classList.toggle('hidden', !isPad);
+    if (isPad) {
+      const { bottle } = resolvedLoadout;
+      this.angleSlider.value = String(Math.round(launchParams.angleDeg));
+      this.angleValEl.textContent = `${Math.round(launchParams.angleDeg)}°`;
+
+      const fillPct = Math.round(launchParams.fillRatio * 100);
+      this.waterSlider.value = String(fillPct);
+      this.waterValEl.textContent = `${fillPct}%`;
+      if (fillPct < 10) {
+        this.waterTipEl.textContent = '水量偏少：容易“放了个响屁”';
+        this.waterTipEl.className = 'slider-tip warn';
+      } else if (fillPct > 60) {
+        this.waterTipEl.textContent = '水量过满：压缩空气不足易变铅球';
+        this.waterTipEl.className = 'slider-tip warn';
+      } else {
+        this.waterTipEl.textContent = '推荐水量区间（25%~45% 最佳）';
+        this.waterTipEl.className = 'slider-tip good';
+      }
+
+      this.pressureSlider.min = '1.0';
+      this.pressureSlider.max = bottle.pBurstBar.toFixed(1);
+      this.pressureSlider.value = launchParams.targetPressureBar.toFixed(1);
+      const shownP = snapshot.isQuickPumping
+        ? snapshot.currentPressureBar
+        : launchParams.targetPressureBar;
+      this.pressureValEl.textContent = `${shownP.toFixed(1)} / ${bottle.pBurstBar.toFixed(1)} bar`;
+
+      const span = Math.max(0.1, bottle.pBurstBar - 1.0);
+      const safePct = ((bottle.pSafeBar - 1.0) / span) * 100;
+      const curPct = Math.min(100, Math.max(0, ((shownP - 1.0) / span) * 100));
+      const inRed = shownP > bottle.pSafeBar;
+      this.pressureSafeMarkEl.style.left = `${safePct.toFixed(1)}%`;
+      this.pressureFillEl.style.width = `${curPct.toFixed(1)}%`;
+      this.pressureFillEl.classList.toggle('red-zone', inRed);
+
+      if (inRed) {
+        const over = Math.min(
+          1,
+          (shownP - bottle.pSafeBar) / Math.max(0.01, bottle.pBurstBar - bottle.pSafeBar)
+        );
+        const burstPct = Math.round(over * over * 100);
+        this.pressureTipEl.textContent = `红区超压警告！发射爆瓶风险 ${burstPct}%${
+          bottle.canSplit ? ' + 腰斩风险' : ''
+        }`;
+        this.pressureTipEl.className = 'slider-tip warn';
+      } else {
+        this.pressureTipEl.textContent = `安全气压上限 ${bottle.pSafeBar.toFixed(1)} bar（零爆瓶）`;
+        this.pressureTipEl.className = 'slider-tip good';
+      }
+
+      this.pumpBtn.disabled = snapshot.isQuickPumping;
+      this.launchBtn.disabled = snapshot.isQuickPumping;
+      this.launchBtn.textContent = snapshot.isQuickPumping
+        ? '快速增压中...'
+        : '点火发射 [Space]';
+    }
+
+    // Flight controls hint & skip landing button
+    const isFlight = phase === 'flight';
+    this.flightBottomEl.classList.toggle('hidden', !isFlight);
+    if (isFlight) {
+      const av = resolvedLoadout.avionics;
+      const hints: string[] = [];
+      if (av.hasPitchControl) {
+        hints.push(
+          snapshot.lowAirspeedControl
+            ? 'A / D 俯仰控姿（空速低，舵效微弱）'
+            : 'A / D 抬头 / 压头'
+        );
+      }
+      if (av.hasStage2 && !snapshot.stageDeployed && !snapshot.finBroken) {
+        if (snapshot.canDeployStage2) {
+          const inApex = Math.abs(snapshot.vy) <= 5.0;
+          hints.push(
+            inApex
+              ? '按 [Space] 触发 Perfect Deploy！'
+              : '按 [Space] 展开二段滑翔翼'
+          );
+        } else {
+          hints.push('推力结束后可按 [Space] 展开滑翔翼');
+        }
+      } else if (av.hasStage2 && snapshot.stageDeployed) {
+        hints.push(
+          snapshot.stageDeployPerfect
+            ? '二段滑翔已完美展开！A/D 控攻角防失速'
+            : '二段滑翔已展开！A/D 控攻角防失速'
+        );
+      }
+      if (snapshot.stalling) {
+        hints.push('失速警告！按 D 压头提速');
+      }
+
+      if (hints.length > 0) {
+        this.controlsHintEl.classList.remove('hidden');
+        this.controlsHintEl.classList.toggle('stage-ready', snapshot.canDeployStage2);
+        this.controlsHintEl.textContent = hints.join(' · ');
+      } else {
+        this.controlsHintEl.classList.add('hidden');
+        this.controlsHintEl.textContent = '';
+      }
+    }
+
+    // Result overlay
+    const isResult = phase === 'result' && Boolean(snapshot.lastResult);
+    this.resultOverlayEl.classList.toggle('hidden', !isResult);
+    if (isResult && snapshot.lastResult && snapshot.lastResult !== this.lastResultRef) {
+      this.lastResultRef = snapshot.lastResult;
+      const r = snapshot.lastResult;
+      this.resultDistanceEl.textContent = `${r.xFinal.toFixed(1)} m${
+        r.isNewRecord ? '  ★ 新纪录' : ''
+      }`;
+      this.resultTitleEl.textContent = r.title;
+      this.resultTitleEl.className = `result-title${r.isFailure ? ' failure' : ''}`;
+      this.resultDiagnosisEl.textContent = r.diagnosis;
+
+      const rb = r.rewardBreakdown;
+      const parts: string[] = [];
+      if (rb.distanceReward > 0) parts.push(`射程奖 +$${rb.distanceReward}`);
+      if (rb.recordReward > 0) parts.push(`破纪录 +$${rb.recordReward}`);
+      if (rb.milestoneReward > 0) {
+        const names = r.newMilestones.map((m) => m.name).join('、');
+        parts.push(`首通地标(${names}) +$${rb.milestoneReward}`);
+      }
+      if (rb.failureSubsidy > 0) parts.push(`翻车实验补贴 +$${rb.failureSubsidy}`);
+      if (parts.length === 0) parts.push('本次无额外经费');
+
+      this.resultRewardEl.innerHTML = `
+        <div class="result-reward-total">获得经费 +$${rb.total}</div>
+        <div>${parts.join(' · ')}</div>
+      `;
+
+      this.resultMetaEl.textContent = `峰值高度 ${r.peakAltitude.toFixed(
+        1
+      )}m · 峰值速度 ${r.peakSpeed.toFixed(1)}m/s · 峰值动压 ${Math.round(
+        r.peakQ
+      )}Pa · 时长 ${r.flightTime.toFixed(1)}s`;
+    }
+  }
+}
