@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm run check:architecture && tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:sim": "tsx tests/sim/monteCarlo.ts",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "check:architecture": "node scripts/check-architecture.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
