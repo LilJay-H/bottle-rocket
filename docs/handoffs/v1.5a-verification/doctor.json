@@ -1,0 +1,19 @@
+{
+  "revision": "5d422953d744251c4206eb8b87704992ccd291bc",
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "doctor": true,
+  "actions": [
+    {
+      "name": "ready"
+    }
+  ],
+  "errors": [],
+  "url": "http://127.0.0.1:60858/",
+  "browser": "161.0.8219.4",
+  "http": 200,
+  "passed": true,
+  "closed": true
+}
