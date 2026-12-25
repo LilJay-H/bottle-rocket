@@ -991,8 +991,7 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
     expect(wetPaper.events.some((e) => e.type === 'paper_wet_warning')).toBe(true);
     expect(wetPaper.finBroken).toBe(true);
 
-    // Waterproof tape suppresses wetting rate by 85% (k_wp = 0.15), keeps final wetness
-    // below 25% of unsealed paper even across a longer flight, saves fins, and recovers range
+    // Initial permeability and whole-flight peak reduction are distinct requirements.
     const { state: wetInit } = initFlight(
       paperLoadout,
       { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
@@ -1004,7 +1003,15 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
       { weather: drizzleWeather, diy: { waterproofTape: true }, seed: 1301 }
     );
     expect(wpInit.wetness).toBeCloseTo(wetInit.wetness * 0.15, 6);
-    expect(waterproofPaper.maxWetness!).toBeLessThan(wetPaper.maxWetness! * 0.25);
+    const initialStrength = wetInit.aeroScratch.qBreakEff;
+    for (let i = 0; i < 12; i++) {
+      stepPhysics(wetInit, { pitchInput: 0, deployStage2: false }, PHYSICS_CONSTANTS.FIXED_DT);
+    }
+    expect(wetInit.wetness).toBeGreaterThan(0.45);
+    expect(wetInit.aeroScratch.qBreakEff).toBeLessThan(initialStrength);
+    const reduction = 1 - waterproofPaper.maxWetness! / wetPaper.maxWetness!;
+    console.log('[U13 peak]', wetPaper.maxWetness, waterproofPaper.maxWetness, reduction);
+    expect(reduction).toBeGreaterThanOrEqual(0.8);
     expect(waterproofPaper.finBroken).toBe(false);
     expect(waterproofPaper.xFinal).toBeGreaterThan(wetPaper.xFinal + 10);
 
@@ -1102,6 +1109,7 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
         { angleDeg, fillRatio: 0.35, targetPressureBar: 10.5 },
         {
           weather: extremeDualThermal,
+          recordTrail: true,
           seed: 1410 + angleDeg,
           controlScript: (s) => {
             const deployStage2 = s.canDeployStage2 && !s.stageDeployed && s.vy <= 4.5;
@@ -1117,8 +1125,15 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
       );
       expect(stressRes.nanDetected).toBe(false);
       expect(stressRes.settled).toBe(true);
-      expect(stressRes.flightTime).toBeLessThanOrEqual(55.02);
-      expect(stressRes.peakAltitude).toBeLessThanOrEqual(135);
+      const end = stressRes.trail.at(-1)!;
+      const settle = stressRes.events.find(e => e.type === 'settle');
+      console.log('[U14 landing]', angleDeg, end.t, end.x, end.y, stressRes.groundTime, settle?.reason);
+      expect.soft(stressRes.flightTime).toBeLessThan(55);
+      expect.soft(stressRes.groundTime).toBeGreaterThan(0);
+      expect.soft(end.y).toBe(0);
+      expect.soft(['stopped', 'buried']).toContain(settle?.reason);
+      const cap = Math.min(...extremeDualThermal.thermals.map(th => th.yCapM));
+      expect(stressRes.peakAltitude).toBeLessThanOrEqual(cap + 30);
       worstStressTime = Math.max(worstStressTime, stressRes.flightTime);
       maxStressAlt = Math.max(maxStressAlt, stressRes.peakAltitude);
     }
@@ -1132,16 +1147,40 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
     expect(lidSample.wy).toBe(0);
 
     // 2,000-step hot-path micro-benchmark with full weather active
-    const { state: benchState } = initFlight(
-      gliderLoadout,
-      { angleDeg: 48, fillRatio: 0.35, targetPressureBar: 6.0 },
-      { weather: extremeDualThermal, seed: 1499 }
-    );
+    // Preallocate enough launches to benchmark 2,000 active steps, never settled no-ops.
+    const flights = Array.from({ length: 4 }, () => {
+      const { state } = initFlight(
+        gliderLoadout,
+        { angleDeg: 48, fillRatio: 0.35, targetPressureBar: 6.0 },
+        { weather: extremeDualThermal, seed: 1499 }
+      );
+      return { state, aero: state.aeroScratch, wind: state.windSample };
+    });
+    const neutral = { pitchInput: 0, deployStage2: false } as const;
+    let flight = 0;
+    let sharedEmpty: readonly unknown[] | undefined;
+    let emptySteps = 0;
     const t0 = performance.now();
-    for (let i = 0; i < 2000 && !benchState.settled; i++) {
-      stepPhysics(benchState, { pitchInput: 0, deployStage2: false }, PHYSICS_CONSTANTS.FIXED_DT);
+    for (let i = 0; i < 2000; i++) {
+      const state = flights[flight].state;
+      const before = state.events.length;
+      const batch = stepPhysics(state, neutral, PHYSICS_CONSTANTS.FIXED_DT);
+      if (batch.length !== state.events.length - before) throw new Error('event batch mismatch');
+      if (!batch.length) {
+        sharedEmpty ??= batch;
+        if (sharedEmpty !== batch) throw new Error('new empty event batch');
+        emptySteps++;
+      }
+      if (state.settled) flight++;
     }
     const elapsedMs = performance.now() - t0;
+    const benchSimTime = flights.reduce((sum, f) => sum + f.state.t, 0);
+    expect(benchSimTime).toBeCloseTo(2000 * PHYSICS_CONSTANTS.FIXED_DT, 7);
+    expect(emptySteps).toBeGreaterThan(0);
+    for (const f of flights) {
+      expect(f.state.aeroScratch).toBe(f.aero);
+      expect(f.state.windSample).toBe(f.wind);
+    }
 
     console.log('[U14]', {
       noThermalX: +resNoTh.xFinal.toFixed(2),
@@ -1153,6 +1192,8 @@ describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U1
       worstStressTime: +worstStressTime.toFixed(2),
       maxStressAlt: +maxStressAlt.toFixed(2),
       bench2000StepsMs: +elapsedMs.toFixed(2),
+      benchSimTime,
+      emptySteps,
     });
 
     expect(resTh.events.some((e) => e.type === 'thermal_enter')).toBe(true);

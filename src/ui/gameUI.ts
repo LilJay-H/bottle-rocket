@@ -453,7 +453,7 @@ export class GameUI {
       if (el.nextElementSibling) el.nextElementSibling.textContent = el.name === 'ballastMassKg' ? String(Math.round(Number(v)*1000)) : el.value;
     });
     this.root.querySelector('#notes')!.textContent = [
-      `地标 ${e.reachedMilestones.length}/6 · 水量组 ${s.waterBuckets?.length}/3 · 基准 ${s.pinnedExperiment?.label ?? '未设置'}`,
+      `地标 ${e.reachedMilestones.length}/6 · 水量组 ${s.waterBuckets?.length}/3 · ${s.pinnedExperiment?.label ?? '基准未设置'}`,
       ...(s.recentNotebook ?? []).map(n=>`#${n.launchNo}  ${n.xFinal.toFixed(1)} m · ${n.title} · ${n.peakQ.toFixed(0)} Pa`),
       '', ...DISCOVERIES.map(x=>`${e.claimedDiscoveries?.includes(x.id)?'✓':'○'} ${x.title}  $${x.reward} · ${x.unlockHwmM} m 解锁 · ${x.hint}`)
     ].join('\n');

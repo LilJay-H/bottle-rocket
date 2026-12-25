@@ -36,6 +36,7 @@ export interface MassAeroMetrics {
   readonly momentOfInertia: number;
   readonly activeAreaFin: number;
   readonly activeAreaWing: number;
+  readonly profileAreaWing: number;
   readonly activeArEff: number;
   readonly qBreakEff?: number;
   readonly cdWetMult?: number;
@@ -53,6 +54,7 @@ export function createMassAeroScratch(): MassAeroScratch {
     momentOfInertia: C.I_MIN,
     activeAreaFin: 0,
     activeAreaWing: 0,
+    profileAreaWing: 0,
     activeArEff: 3.0,
     qBreakEff: Number.POSITIVE_INFINITY,
     cdWetMult: 1.0,
@@ -138,13 +140,13 @@ export function computeMassAeroMetricsInto(
     : spec.areaFinBase * finAreaWetMult;
 
   let activeAreaWing = finBroken ? 0 : spec.areaWingBase;
+  let profileAreaWing = activeAreaWing;
   let activeArEff = spec.arEffBase;
 
   if (stageDeployed && !finBroken && spec.hasStage2) {
-    activeAreaWing = Math.min(
-      spec.stage2AreaCap,
-      spec.areaWingBase + spec.stage2AreaWing
-    );
+    // Overlapping wings lose effective lift area, but both surfaces incur profile drag.
+    profileAreaWing += spec.stage2AreaWing;
+    activeAreaWing = Math.min(spec.stage2AreaCap, profileAreaWing);
     activeArEff = stageDeployPerfect
       ? spec.stage2ArEffPerfect
       : spec.stage2ArEff;
@@ -206,6 +208,7 @@ export function computeMassAeroMetricsInto(
   out.momentOfInertia = momentOfInertia;
   out.activeAreaFin = activeAreaFin;
   out.activeAreaWing = activeAreaWing;
+  out.profileAreaWing = profileAreaWing;
   out.activeArEff = activeArEff;
   out.qBreakEff = qBreakEff;
   out.cdWetMult = cdWetMult;

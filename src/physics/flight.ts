@@ -537,15 +537,17 @@ export function canDeployStage2Now(state: FlightState): boolean {
   );
 }
 
-function finalizeThermalIfActive(
-  state: FlightState,
-  pushEvent: (ev: GameEvent) => void
-): void {
+// Reuse the frozen empty batch. Allocate a stable batch only on eventful ticks.
+function eventsSince(events: GameEvent[], start: number): readonly GameEvent[] {
+  return events.length === start ? EMPTY_EVENTS : events.slice(start);
+}
+
+function finalizeThermalIfActive(state: FlightState): void {
   if (!state.inThermal) return;
   state.inThermal = false;
   const gain = Math.max(0, state.thermalPeakY - state.thermalEnterY);
   state.thermalGainM += gain;
-  pushEvent({
+  state.events.push({
     type: 'thermal_exit',
     time: state.t,
     x: state.x,
@@ -566,12 +568,7 @@ export function stepPhysics(
 ): readonly GameEvent[] {
   if (state.settled) return EMPTY_EVENTS;
 
-  let stepEvents: GameEvent[] | null = null;
-  const pushEvent = (ev: GameEvent): void => {
-    if (stepEvents === null) stepEvents = [];
-    stepEvents.push(ev);
-    state.events.push(ev);
-  };
+  const eventStart = state.events.length;
 
   const baked = state.baked;
   const weather = state.weather;
@@ -582,7 +579,7 @@ export function stepPhysics(
   // Dynamic hard flight ceiling safeguard (39.5s standard, 55.0s with thermals)
   if (nextT >= state.maxFlightTime) {
     state.t = state.maxFlightTime;
-    finalizeThermalIfActive(state, pushEvent);
+    finalizeThermalIfActive(state);
     state.onGround = true;
     state.y = Math.max(0, state.y);
     state.vx = 0;
@@ -590,20 +587,20 @@ export function stepPhysics(
     state.omega = 0;
     state.stage = 'settled';
     state.settled = true;
-    pushEvent({
+    state.events.push({
       type: 'settle',
       time: state.t,
       xFinal: state.x,
       reason: 'timeout',
     });
-    return stepEvents ?? EMPTY_EVENTS;
+    return eventsSince(state.events, eventStart);
   }
 
   // Stage 2 deploy check (before aero computation so deployed wing takes effect immediately)
   if (input.deployStage2 && canDeployStage2Now(state)) {
     state.stageDeployed = true;
     state.stageDeployPerfect = Math.abs(state.vy) <= C.STAGE2_PERFECT_VY_MAX;
-    pushEvent({
+    state.events.push({
       type: 'stage_deploy',
       time: state.t,
       x: state.x,
@@ -638,7 +635,7 @@ export function stepPhysics(
     state.q = 0;
     state.qLat = 0;
     state.alpha = 0;
-    finalizeThermalIfActive(state, pushEvent);
+    finalizeThermalIfActive(state);
 
     // Ground friction (no wing lift on ground)
     const aFric = C.GROUND_FRICTION_G * C.G;
@@ -683,7 +680,7 @@ export function stepPhysics(
           : state.buried
             ? 'buried'
             : 'stopped';
-      pushEvent({
+      state.events.push({
         type: 'settle',
         time: state.t,
         xFinal: state.x,
@@ -691,8 +688,8 @@ export function stepPhysics(
       });
     }
 
-    updateTelemetry(state, pushEvent);
-    return stepEvents ?? EMPTY_EVENTS;
+    updateTelemetry(state);
+    return eventsSince(state.events, eventStart);
   }
 
   // --- Airborne physics ---
@@ -715,7 +712,7 @@ export function stepPhysics(
         -C.OMEGA_MAX,
         C.OMEGA_MAX
       );
-      pushEvent({
+      state.events.push({
         type: 'bottle_split',
         time: state.t,
         x: state.x,
@@ -757,7 +754,7 @@ export function stepPhysics(
         state.dPEndPa = Math.max(0, pAbsEnd - pAmb) * (1 - baked.nozzleLeakLoss);
         state.airTailElapsed = 0;
         state.stage = 'air_tail';
-        pushEvent({
+        state.events.push({
           type: 'water_empty',
           time: nextT,
           x: state.x,
@@ -786,7 +783,7 @@ export function stepPhysics(
       state.xAtAirTailEnd = state.x;
       state.pressurePa = pAmb;
       state.stage = 'coasting';
-      pushEvent({
+      state.events.push({
         type: 'air_tail_end',
         time: nextT,
         x: state.x,
@@ -806,14 +803,16 @@ export function stepPhysics(
   state.q = q;
 
   // Rain wetting integration for paper / balsa parts
-  if (baked.hasWettablePart && weather.rainRatePerSec > 0 && state.wetness < 1) {
+  // Edge sealing limits the fraction of paper exposed to water. Saturation
+  // refers to that exposed fraction, consistent with the pad's initial wetness.
+  const exposedFraction = baked.waterproofFactor;
+  if (baked.hasWettablePart && weather.rainRatePerSec > 0 && state.wetness < exposedFraction) {
     const dWet =
       weather.rainRatePerSec *
-      baked.waterproofFactor *
       (1 + 0.035 * vRel) *
-      (1 - state.wetness) *
+      (exposedFraction - state.wetness) *
       dt;
-    state.wetness = clamp(state.wetness + dWet, 0, 1);
+    state.wetness = clamp(state.wetness + dWet, 0, exposedFraction);
     if (state.wetness > state.maxWetness) {
       state.maxWetness = state.wetness;
     }
@@ -833,7 +832,7 @@ export function stepPhysics(
 
     if (!state.paperWetWarned && state.wetness >= C.WET_WARNING_THRESHOLD) {
       state.paperWetWarned = true;
-      pushEvent({
+      state.events.push({
         type: 'paper_wet_warning',
         time: state.t,
         wetness: state.wetness,
@@ -848,7 +847,7 @@ export function stepPhysics(
       state.inThermal = true;
       state.thermalEnterY = state.y;
       state.thermalPeakY = state.y;
-      pushEvent({
+      state.events.push({
         type: 'thermal_enter',
         time: state.t,
         x: state.x,
@@ -859,7 +858,7 @@ export function stepPhysics(
       state.thermalPeakY = state.y;
     }
   } else if (state.inThermal) {
-    finalizeThermalIfActive(state, pushEvent);
+    finalizeThermalIfActive(state);
   }
 
   let alpha = 0;
@@ -899,7 +898,7 @@ export function stepPhysics(
         -C.OMEGA_MAX,
         C.OMEGA_MAX
       );
-      pushEvent({
+      state.events.push({
         type: 'fin_snap',
         time: state.t,
         x: state.x,
@@ -932,7 +931,7 @@ export function stepPhysics(
     const fDragPara =
       q *
       (metrics.areaRef * (cdBaseEff + C.C_D_ALPHA * sinA * sinA) +
-        metrics.activeAreaWing * C.C_D_WING) *
+        metrics.profileAreaWing * C.C_D_WING) *
       trimDragFactor;
 
     // Lift & induced drag (only when active wing area > 0)
@@ -945,7 +944,7 @@ export function stepPhysics(
         Math.abs(alphaLift) * RAD2DEG > C.STALL_START_DEG && q > 20;
       if (isNowStalling !== state.stalling) {
         state.stalling = isNowStalling;
-        pushEvent({
+        state.events.push({
           type: 'stall_state',
           time: state.t,
           stalling: isNowStalling,
@@ -963,7 +962,7 @@ export function stepPhysics(
         );
     } else if (state.stalling) {
       state.stalling = false;
-      pushEvent({
+      state.events.push({
         type: 'stall_state',
         time: state.t,
         stalling: false,
@@ -1029,8 +1028,8 @@ export function stepPhysics(
       state.offRailTime = state.t;
     }
 
-    updateTelemetry(state, pushEvent);
-    return stepEvents ?? EMPTY_EVENTS;
+    updateTelemetry(state);
+    return eventsSince(state.events, eventStart);
   }
 
   // Control torque (zero if split)
@@ -1085,7 +1084,7 @@ export function stepPhysics(
   // Stage 3: Ground contact check
   if (state.y <= 0) {
     state.y = 0;
-    finalizeThermalIfActive(state, pushEvent);
+    finalizeThermalIfActive(state);
     if (state.vy < 0 && state.t > 0.02) {
       if (state.firstGroundTime < 0) {
         state.firstGroundTime = state.t;
@@ -1110,7 +1109,7 @@ export function stepPhysics(
         state.stage = 'landing';
         if (baked.noseFragile && !state.noseCrumpled) {
           state.noseCrumpled = true;
-          pushEvent({
+          state.events.push({
             type: 'nose_crumple',
             time: state.t,
             x: state.x,
@@ -1133,7 +1132,7 @@ export function stepPhysics(
           state.vx = vxNew;
           state.omega *= 0.5;
           state.stage = 'landing';
-          pushEvent({
+          state.events.push({
             type: 'bounce',
             time: state.t,
             x: state.x,
@@ -1178,7 +1177,7 @@ export function stepPhysics(
     state.onGround = true;
     state.stage = 'settled';
     state.settled = true;
-    pushEvent({
+    state.events.push({
       type: 'settle',
       time: state.t,
       xFinal: state.x,
@@ -1186,14 +1185,11 @@ export function stepPhysics(
     });
   }
 
-  updateTelemetry(state, pushEvent);
-  return stepEvents ?? EMPTY_EVENTS;
+  updateTelemetry(state);
+  return eventsSince(state.events, eventStart);
 }
 
-function updateTelemetry(
-  state: FlightState,
-  pushEvent: (ev: GameEvent) => void
-): void {
+function updateTelemetry(state: FlightState): void {
   if (
     !Number.isFinite(state.x) ||
     !Number.isFinite(state.y) ||
@@ -1229,7 +1225,7 @@ function updateTelemetry(
     state.x > state.prevBestDistance
   ) {
     state.crossedBestRecord = true;
-    pushEvent({
+    state.events.push({
       type: 'cross_best_record',
       time: state.t,
       x: state.x,
@@ -1242,7 +1238,7 @@ function updateTelemetry(
     const m = MILESTONES[i];
     if (!state.passedMilestoneIds.has(m.id) && state.x >= m.distance) {
       state.passedMilestoneIds.add(m.id);
-      pushEvent({
+      state.events.push({
         type: 'milestone_passed',
         time: state.t,
         milestoneId: m.id,

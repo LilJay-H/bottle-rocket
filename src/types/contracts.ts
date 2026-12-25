@@ -417,6 +417,7 @@ export interface MassAeroScratch {
   momentOfInertia: number;
   activeAreaFin: number;
   activeAreaWing: number;
+  profileAreaWing: number;
   activeArEff: number;
   qBreakEff: number;
   cdWetMult: number;
