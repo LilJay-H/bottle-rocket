@@ -1,9 +1,13 @@
 ﻿import ts from 'typescript';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 let failures = 0;
 function fail(message) { console.error(message); failures++; }
+if (existsSync('docs/handoffs'))
+  fail('一次性交接/验收报告走 Orca 消息或 Item，不得落盘污染仓库');
+if (statSync('AGENTS.md').size > 1500)
+  fail('把规则左移成类型/Lint/测试，勿往 AGENTS.md 堆 prose');
 for (const file of readdirSync('src/physics').filter(f => f.endsWith('.ts'))) {
   const filename = path.join('src/physics', file);
   const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true);

@@ -144,7 +144,7 @@
 
 > **约定节奏**：不打断当前正在推进的 `Sprint v1.5-A`；等本轮开发收口后，暂停加新功能，按以下 5 步一次性做完结构化大扫除：
 
-1. **红灯 1（193.6 KB 文本债清理）**：跑一遍 `/no-prose` 盘点 `docs/` 全部 14+ 份 `.md`；将过时的 `GDD_v0.1`、`GDD_v1.0` 和三方中间提案移入 `docs/archive/`（或 `.gitignore` / 不放进默认必读清单），主干只保留 **1 份精简活文档 `docs/GDD.md`** + **极简 `AGENTS.md`（目标 `< 1.5 KB`）**。
+1. **红灯 1（文本债清理）**：用 `/no-prose` 盘点文档，移除过时提案与重复规则，保留必要的精简设计事实与项目入口。
 2. **红灯 2（消除 Git 未提交文档对子 Worktree 不可见漏洞）**：确立“任何写入 `docs/` 的总线文件必须立即 `git commit` 入库”铁律，或交由新 `运维发布` / `技术主程` 纳入标准提交钩子。
 3. **红灯 3（砍掉四处双写的状态冗余）**：评估精简或废弃手动维护的 `docs/STATE.md`（改由 Git log + 测试结果 + Orca Items 作为唯一动态真相，减少人工同步漂移）。
 4. **红灯 4（把 `AGENTS.md` 散文规则左移为代码门禁）**：在仓库落地自动化结构检查（如 ESLint `no-restricted-imports` + Vitest 架构守护测试），机械拦截：`src/physics/` 零 DOM/随机依赖、`src/render/` 与 `src/audio/` 不得反向写物理状态、`src/weather/`/`src/diy/`/`src/economy/`/`src/notebook/` 严禁循环依赖、27+ `data-testid` 零丢失——验证拦截生效后，从 `AGENTS.md` 彻底删掉对应散文！
