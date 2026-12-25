@@ -26,6 +26,8 @@ export interface SaveData {
   validFlightCount: number;
   windIntroduced: boolean;
   currentWindSpeed: number;
+  weatherWindowIndex: number;
+  weatherValidFlightsInWindow: number;
   lastLaunchParams: LaunchParams;
   ghostTrail: TrajectoryPoint[];
 }
@@ -52,6 +54,8 @@ export function createDefaultSave(unlockAll = false): SaveData {
     validFlightCount: 0,
     windIntroduced: false,
     currentWindSpeed: 0,
+    weatherWindowIndex: 0,
+    weatherValidFlightsInWindow: 0,
     lastLaunchParams: {
       angleDeg: 45,
       fillRatio: 0.35,
@@ -198,6 +202,20 @@ export function sanitizeSaveData(raw: unknown, unlockAll = false): SaveData {
       typeof data.currentWindSpeed === 'number' &&
       Number.isFinite(data.currentWindSpeed)
         ? clamp(data.currentWindSpeed, C.WIND_MIN, C.WIND_MAX)
+        : 0,
+    weatherWindowIndex:
+      typeof data.weatherWindowIndex === 'number' &&
+      Number.isFinite(data.weatherWindowIndex) &&
+      data.weatherWindowIndex >= 0
+        ? Math.floor(data.weatherWindowIndex)
+        : data.windIntroduced
+          ? 1
+          : 0,
+    weatherValidFlightsInWindow:
+      typeof data.weatherValidFlightsInWindow === 'number' &&
+      Number.isFinite(data.weatherValidFlightsInWindow) &&
+      data.weatherValidFlightsInWindow >= 0
+        ? Math.floor(data.weatherValidFlightsInWindow) % C.WEATHER_WINDOW_FLIGHTS
         : 0,
     lastLaunchParams,
     ghostTrail,

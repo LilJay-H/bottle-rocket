@@ -5,14 +5,41 @@ import {
   ALL_PARTS,
   BOTTLE_PARTS,
   DEFAULT_LOADOUT,
+  DISCOVERIES,
   DISTANCE_TIER_TITLES,
+  DIY_BOUNDS,
   FAILURE_TITLES,
   MILESTONES,
   PARTS_BY_ID,
   PHYSICS_CONSTANTS,
+  PROPELLANTS,
+  WEATHER_PRESETS,
+  resolveLoadout,
 } from '../src/catalog';
-import { evaluateLoadout, runHeadlessFlight } from '../src/physics';
-import type { HeadlessControlScript, Loadout } from '../src/types/contracts';
+import {
+  RNG_DOMAIN_FLIGHT,
+  RNG_DOMAIN_WEATHER,
+  computeConservedAirTail,
+  computeMassAeroMetricsInto,
+  createDefaultBakedSpec,
+  createMassAeroScratch,
+  deriveStreamSeed,
+  evaluateLoadout,
+  initFlight,
+  runHeadlessFlight,
+  stepPhysics,
+} from '../src/physics';
+import {
+  createAirFieldSample,
+  createStandardCalmWeather,
+  generateWeatherProfile,
+  sampleAirField,
+} from '../src/weather';
+import type {
+  HeadlessControlScript,
+  Loadout,
+  WeatherProfile,
+} from '../src/types/contracts';
 
 describe('Bottle Rocket Physics Kernel — U01..U07', () => {
   it('U01: bare starter loadout tumbles and falls short of 25m', () => {
@@ -633,5 +660,506 @@ describe('Bottle Rocket Physics Kernel — U01..U07', () => {
     expect(PARTS_BY_ID.nozzle_valve.description).not.toContain('+12%');
     expect(PARTS_BY_ID.nose_cardboard.description).toContain('18g');
     expect(PARTS_BY_ID.avionics_gyro.description).toContain('24g');
+  });
+});
+
+describe('Bottle Rocket v1.5 Slice 0 & Slice 1 — Base Fixes & Weather (U11..U14)', () => {
+  it('Slice 0: v1.5 JSON catalogs, AIR_TAIL_TAU area conservation, Zero-GC scratch & RNG isolation', () => {
+    // 1. Validate new pure JSON catalogs
+    expect(PROPELLANTS.length).toBe(5);
+    expect(WEATHER_PRESETS.phases.clear_hot.weight).toBeCloseTo(0.45, 6);
+    expect(WEATHER_PRESETS.phases.cloudy_shear.weight).toBeCloseTo(0.3, 6);
+    expect(WEATHER_PRESETS.phases.drizzle.weight).toBeCloseTo(0.25, 6);
+    expect(WEATHER_PRESETS.phases.drizzle.unlockHwmM).toBe(60);
+    expect(DIY_BOUNDS.nozzleBore.optionsMm).toEqual([6, 8, 10, 12, 14]);
+    expect(DIY_BOUNDS.tape.wrapLevels).toEqual([0, 1, 2]);
+    expect(DIY_BOUNDS.fin.scaleOptions).toEqual([0.75, 1.0, 1.25]);
+    expect(DIY_BOUNDS.launchRail.optionsM).toEqual([0.15, 0.7]);
+    expect(DISCOVERIES.length).toBeGreaterThanOrEqual(15);
+
+    const t1Sum = DISCOVERIES.filter((d) => d.tier === 'T1').reduce((a, d) => a + d.reward, 0);
+    const t2Sum = DISCOVERIES.filter((d) => d.tier === 'T2').reduce((a, d) => a + d.reward, 0);
+    const t3Sum = DISCOVERIES.filter((d) => d.tier === 'T3').reduce((a, d) => a + d.reward, 0);
+    const wSum = DISCOVERIES.filter((d) => d.tier === 'weather').reduce((a, d) => a + d.reward, 0);
+    expect(t1Sum).toBe(65);
+    expect(t2Sum).toBe(150);
+    expect(t3Sum).toBe(180);
+    expect(wSum).toBe(90);
+
+    // Every part has valid material & nozzles have bore bounds
+    for (const part of ALL_PARTS) {
+      expect(part.material).toBeTruthy();
+      if (part.slot === 'nozzle') {
+        expect(part.boreMinMm).toBeGreaterThan(0);
+        expect(part.boreMaxMm).toBeGreaterThanOrEqual(part.boreMinMm!);
+      }
+    }
+
+    // 2. AIR_TAIL_TAU area conservation check
+    const area10 = Math.PI * 0.005 * 0.005;
+    const tail10 = computeConservedAirTail(area10);
+    expect(tail10.tauSec).toBeCloseTo(0.03, 9);
+    expect(tail10.durationSec).toBeCloseTo(0.06, 9);
+
+    const area6 = Math.PI * 0.003 * 0.003;
+    const area14 = Math.PI * 0.007 * 0.007;
+    const tail6 = computeConservedAirTail(area6);
+    const tail14 = computeConservedAirTail(area14);
+    // Impulse integral is proportional to nozzleArea * tauSec
+    expect(area6 * tail6.tauSec).toBeCloseTo(area10 * tail10.tauSec, 10);
+    expect(area14 * tail14.tauSec).toBeCloseTo(area10 * tail10.tauSec, 10);
+    expect(tail14.tauSec).toBeLessThan(tail10.tauSec);
+    expect(tail6.tauSec).toBeGreaterThan(tail10.tauSec);
+
+    // 3. Zero-GC in-place scratch checks
+    const resolved = resolveLoadout(DEFAULT_LOADOUT);
+    const spec = createDefaultBakedSpec(DEFAULT_LOADOUT, resolved);
+    const scratch = createMassAeroScratch();
+    const returnedScratch = computeMassAeroMetricsInto(spec, 0.15, 0, false, false, false, scratch);
+    expect(returnedScratch).toBe(scratch);
+
+    const calm = createStandardCalmWeather(0);
+    const airOut = createAirFieldSample();
+    const returnedAir = sampleAirField(calm, 10, 20, 1.5, airOut);
+    expect(returnedAir).toBe(airOut);
+    expect(airOut.wx).toBe(0);
+    expect(airOut.wy).toBe(0);
+
+    // 4. Multi-stream PRNG isolation
+    const wSeed1 = deriveStreamSeed(42, RNG_DOMAIN_WEATHER, 1);
+    const wSeed1Again = deriveStreamSeed(42, RNG_DOMAIN_WEATHER, 1);
+    const fSeed1 = deriveStreamSeed(42, RNG_DOMAIN_FLIGHT, 1);
+    const wSeed2 = deriveStreamSeed(42, RNG_DOMAIN_WEATHER, 2);
+    expect(wSeed1).toBe(wSeed1Again);
+    expect(wSeed1).not.toBe(fSeed1);
+    expect(wSeed1).not.toBe(wSeed2);
+  });
+
+  it('U11: layered wind shear, quasi-periodic gusts, and extended rail anti-crosswind', () => {
+    const colaLoadout: Loadout = {
+      bottle: 'bottle_cola',
+      nose: 'nose_cardboard',
+      fins: 'fins_plastic',
+      nozzle: 'nozzle_rubber',
+      avionics: 'avionics_none',
+    };
+
+    // Positive shear: ground headwind -2.0 m/s, upper tailwind +3.5 m/s
+    const shearUpWeather = generateWeatherProfile(1101, 1, 100, {
+      kind: 'cloudy_shear',
+      windGroundMs: -2.0,
+      windUpperMs: 3.5,
+      gustAmpMs: 0,
+      tempC: 15,
+      pAmbHpa: 1013.25,
+    });
+
+    const lowAngle = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 30, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { weather: shearUpWeather, seed: 1101 }
+    );
+    const midHighAngle = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 46, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { weather: shearUpWeather, seed: 1101 }
+    );
+
+    // Verify air field shear gradient & smooth bounded gusts
+    const gustWeather = generateWeatherProfile(1102, 1, 100, {
+      kind: 'cloudy_shear',
+      windGroundMs: -2.0,
+      windUpperMs: 3.5,
+      gustAmpMs: 1.2,
+    });
+    const sample = createAirFieldSample();
+    sampleAirField(shearUpWeather, 0, 0, 0, sample);
+    const wx0 = sample.wx;
+    sampleAirField(shearUpWeather, 0, 20, 0, sample);
+    const wx20 = sample.wx;
+    sampleAirField(shearUpWeather, 0, 45, 0, sample);
+    const wx45 = sample.wx;
+
+    sampleAirField(gustWeather, 0, 25, 0, sample);
+    const g0 = sample.wx;
+    sampleAirField(gustWeather, 0, 25, 3.2, sample);
+    const g1 = sample.wx;
+
+    // Extended launch rail (0.70m) vs stub (0.15m) in strong headwind (-3.0 m/s)
+    const crosswindWeather = generateWeatherProfile(1103, 1, 100, {
+      kind: 'cloudy_shear',
+      windGroundMs: -3.0,
+      windUpperMs: -3.0,
+      gustAmpMs: 0,
+      tempC: 15,
+      pAmbHpa: 1013.25,
+    });
+    const starterStable: Loadout = {
+      ...DEFAULT_LOADOUT,
+      nose: 'nose_cardboard',
+      fins: 'fins_cardboard',
+    };
+    const shortRail = runHeadlessFlight(
+      starterStable,
+      { angleDeg: 55, fillRatio: 0.4, targetPressureBar: 3.5 },
+      { weather: crosswindWeather, diy: { launchRailLengthM: 0.15 }, seed: 1103 }
+    );
+    const longRail = runHeadlessFlight(
+      starterStable,
+      { angleDeg: 55, fillRatio: 0.4, targetPressureBar: 3.5 },
+      { weather: crosswindWeather, diy: { launchRailLengthM: 0.7 }, seed: 1103 }
+    );
+
+    console.log('[U11]', {
+      wx0: +wx0.toFixed(2),
+      wx20: +wx20.toFixed(2),
+      wx45: +wx45.toFixed(2),
+      lowAngle30X: +lowAngle.xFinal.toFixed(2),
+      midHigh46X: +midHighAngle.xFinal.toFixed(2),
+      shortRailEarlyAlphaDeg: +(shortRail.maxEarlyAlphaDeg ?? 0).toFixed(2),
+      longRailEarlyAlphaDeg: +(longRail.maxEarlyAlphaDeg ?? 0).toFixed(2),
+    });
+
+    expect(wx0).toBeCloseTo(-2.0, 5);
+    expect(wx20).toBeGreaterThan(wx0);
+    expect(wx20).toBeLessThan(wx45);
+    expect(wx45).toBeCloseTo(3.5, 5);
+    expect(g0).not.toBeCloseTo(g1, 3);
+    expect(midHighAngle.xFinal).toBeGreaterThan(lowAngle.xFinal + 4);
+    expect(longRail.maxEarlyAlphaDeg!).toBeLessThan(shortRail.maxEarlyAlphaDeg!);
+  });
+
+  it('U12: air density from temp/pressure & thermal red-zone pressure shift', () => {
+    const colaLoadout: Loadout = {
+      bottle: 'bottle_cola',
+      nose: 'nose_cardboard',
+      fins: 'fins_plastic',
+      nozzle: 'nozzle_rubber',
+      avionics: 'avionics_none',
+    };
+
+    const coldHigh = generateWeatherProfile(1201, 0, 100, {
+      tempC: 0,
+      pAmbHpa: 1030,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+    });
+    const stdCalm = createStandardCalmWeather(0);
+    const hotLow = generateWeatherProfile(1201, 0, 100, {
+      tempC: 38,
+      pAmbHpa: 985,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+    });
+
+    // Launch at 6.0 bar (safely below 6.5 - 0.35 = 6.15 bar) to compare pure aero density
+    const resCold = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: coldHigh, seed: 1201 }
+    );
+    const resStd = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: stdCalm, seed: 1201 }
+    );
+    const resHot = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: hotLow, seed: 1201 }
+    );
+
+    // At 38°C, nominal 6.5 bar now falls inside the shifted red zone -> burstRoll: 0 bursts!
+    const hotRedZoneBurst = runHeadlessFlight(
+      colaLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 6.5 },
+      { weather: hotLow, seed: 1202, burstRoll: 0.0 }
+    );
+
+    // In drizzle (pSafeMult = 1.08), effective safe pressure rises above nominal pSafeBar
+    const drizzleWeather = generateWeatherProfile(1203, 1, 100, {
+      kind: 'drizzle',
+      tempC: 8,
+      pAmbHpa: 1020,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+    });
+    const drizzleEval = evaluateLoadout(colaLoadout, 0, drizzleWeather);
+
+    console.log('[U12]', {
+      rhoCold: +coldHigh.rhoAir.toFixed(4),
+      rhoStd: +stdCalm.rhoAir.toFixed(4),
+      rhoHot: +hotLow.rhoAir.toFixed(4),
+      qCold: +resCold.peakQ.toFixed(1),
+      qStd: +resStd.peakQ.toFixed(1),
+      qHot: +resHot.peakQ.toFixed(1),
+      xCold: +resCold.xFinal.toFixed(2),
+      xStd: +resStd.xFinal.toFixed(2),
+      xHot: +resHot.xFinal.toFixed(2),
+      hotPSafeEff: +(resHot.pSafeEffBar ?? 0).toFixed(2),
+      drizzlePSafeEff: +drizzleEval.pSafeBar.toFixed(2),
+    });
+
+    expect(coldHigh.rhoAir).toBeGreaterThan(stdCalm.rhoAir);
+    expect(stdCalm.rhoAir).toBeGreaterThan(hotLow.rhoAir);
+    expect(stdCalm.rhoAir).toBe(1.225);
+
+    expect(resCold.peakQ).toBeGreaterThan(resStd.peakQ);
+    expect(resStd.peakQ).toBeGreaterThan(resHot.peakQ);
+    expect(resHot.xFinal).toBeGreaterThan(resStd.xFinal);
+    expect(resStd.xFinal).toBeGreaterThan(resCold.xFinal);
+
+    expect(resHot.pSafeEffBar!).toBeLessThan(6.5);
+    expect(hotRedZoneBurst.burstOccurred).toBe(true);
+    expect(drizzleEval.pSafeBar).toBeGreaterThan(6.5);
+  });
+
+  it('U13: drizzle paper wetting degrades qBreakEff -> fin_snap; waterproofTape saves fins; plastic immune', () => {
+    const paperLoadout: Loadout = {
+      bottle: 'bottle_cola',
+      nose: 'nose_cardboard',
+      fins: 'fins_cardboard',
+      nozzle: 'nozzle_narrow',
+      avionics: 'avionics_none',
+    };
+    const plasticLoadout: Loadout = {
+      ...paperLoadout,
+      nose: 'nose_fairing',
+      fins: 'fins_plastic',
+    };
+
+    const dryCalm = createStandardCalmWeather(0);
+    const drizzleWeather = generateWeatherProfile(1301, 1, 100, {
+      kind: 'drizzle',
+      tempC: 10,
+      pAmbHpa: 1013.25,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+      padWetnessInit: 0.45,
+      rainRatePerSec: 0.06,
+    });
+
+    // Moderate pressure (4.8 bar): dry cardboard survives (qLat < 260 Pa),
+    // but in drizzle wetting drops qBreakEff below qLat and snaps!
+    const dryPaper = runHeadlessFlight(
+      paperLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: dryCalm, seed: 1301 }
+    );
+    const wetPaper = runHeadlessFlight(
+      paperLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: drizzleWeather, seed: 1301 }
+    );
+    const waterproofPaper = runHeadlessFlight(
+      paperLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: drizzleWeather, diy: { waterproofTape: true }, seed: 1301 }
+    );
+    const wetPlastic = runHeadlessFlight(
+      plasticLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: drizzleWeather, seed: 1301 }
+    );
+
+    console.log('[U13]', {
+      dryPaper: { finBroken: dryPaper.finBroken, peakQ: +dryPaper.peakQ.toFixed(1), x: +dryPaper.xFinal.toFixed(2) },
+      wetPaper: {
+        finBroken: wetPaper.finBroken,
+        maxWetness: +(wetPaper.maxWetness ?? 0).toFixed(3),
+        warned: wetPaper.events.some((e) => e.type === 'paper_wet_warning'),
+        x: +wetPaper.xFinal.toFixed(2),
+      },
+      waterproofPaper: {
+        finBroken: waterproofPaper.finBroken,
+        maxWetness: +(waterproofPaper.maxWetness ?? 0).toFixed(3),
+        x: +waterproofPaper.xFinal.toFixed(2),
+      },
+      wetPlastic: {
+        finBroken: wetPlastic.finBroken,
+        maxWetness: +(wetPlastic.maxWetness ?? 0).toFixed(3),
+        x: +wetPlastic.xFinal.toFixed(2),
+      },
+    });
+
+    expect(dryPaper.finBroken).toBe(false);
+    expect(wetPaper.maxWetness!).toBeGreaterThan(0.45);
+    expect(wetPaper.events.some((e) => e.type === 'paper_wet_warning')).toBe(true);
+    expect(wetPaper.finBroken).toBe(true);
+
+    // Waterproof tape suppresses wetting rate by 85% (k_wp = 0.15), keeps final wetness
+    // below 25% of unsealed paper even across a longer flight, saves fins, and recovers range
+    const { state: wetInit } = initFlight(
+      paperLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: drizzleWeather, seed: 1301 }
+    );
+    const { state: wpInit } = initFlight(
+      paperLoadout,
+      { angleDeg: 45, fillRatio: 0.35, targetPressureBar: 4.8 },
+      { weather: drizzleWeather, diy: { waterproofTape: true }, seed: 1301 }
+    );
+    expect(wpInit.wetness).toBeCloseTo(wetInit.wetness * 0.15, 6);
+    expect(waterproofPaper.maxWetness!).toBeLessThan(wetPaper.maxWetness! * 0.25);
+    expect(waterproofPaper.finBroken).toBe(false);
+    expect(waterproofPaper.xFinal).toBeGreaterThan(wetPaper.xFinal + 10);
+
+    // Plastic is 100% immune to rain wetting
+    expect(wetPlastic.maxWetness).toBe(0);
+    expect(wetPlastic.finBroken).toBe(false);
+    expect(wetPlastic.events.some((e) => e.type === 'paper_wet_warning')).toBe(false);
+  });
+
+  it('U14: thermal updraft lift, inversion lid anti-perpetual-motion & <55s convergence + perf check', () => {
+    const gliderLoadout: Loadout = {
+      bottle: 'bottle_cola',
+      nose: 'nose_foam',
+      fins: 'fins_balsa_glider',
+      nozzle: 'nozzle_narrow',
+      avionics: 'avionics_servo',
+    };
+
+    const glideCtrl: HeadlessControlScript = (s) => {
+      let pitchInput: -1 | 0 | 1 = 0;
+      if (!s.onGround && !s.finBroken && s.airTailDone && s.vy < 3) {
+        const err = (6.5 * Math.PI) / 180 - s.alpha - 0.2 * s.omega;
+        if (err > 0.01) pitchInput = 1;
+        else if (err < -0.01) pitchInput = -1;
+      }
+      return { pitchInput, deployStage2: false };
+    };
+
+    const noThermalClear = generateWeatherProfile(1401, 1, 100, {
+      kind: 'clear_hot',
+      tempC: 30,
+      pAmbHpa: 1005,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+      thermals: [],
+    });
+
+    const withThermalClear: WeatherProfile = generateWeatherProfile(1401, 1, 100, {
+      kind: 'clear_hot',
+      tempC: 30,
+      pAmbHpa: 1005,
+      windGroundMs: 0,
+      windUpperMs: 0,
+      gustAmpMs: 0,
+      thermals: [
+        {
+          xCenterM: 105,
+          sigmaM: 22,
+          strengthMs: 3.8,
+          yCapM: 95,
+          phaseRad: 0,
+          freqRadS: 0.35,
+        },
+      ],
+    });
+
+    const resNoTh = runHeadlessFlight(
+      gliderLoadout,
+      { angleDeg: 48, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: noThermalClear, seed: 1401, controlScript: glideCtrl }
+    );
+    const resTh = runHeadlessFlight(
+      gliderLoadout,
+      { angleDeg: 48, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: withThermalClear, seed: 1401, controlScript: glideCtrl }
+    );
+
+    // Extreme dual-thermal + endgame glider anti-perpetual-motion matrix
+    const endgameGlider: Loadout = {
+      bottle: 'bottle_soda',
+      nose: 'nose_fairing',
+      fins: 'fins_balsa_glider',
+      nozzle: 'nozzle_narrow',
+      avionics: 'avionics_stage2',
+    };
+    const extremeDualThermal = generateWeatherProfile(1402, 2, 300, {
+      kind: 'clear_hot',
+      tempC: 35,
+      pAmbHpa: 990,
+      windGroundMs: 2.0,
+      windUpperMs: 3.5,
+      gustAmpMs: 1.0,
+      thermals: [
+        { xCenterM: 110, sigmaM: 24, strengthMs: 4.2, yCapM: 100, phaseRad: 0, freqRadS: 0.3 },
+        { xCenterM: 260, sigmaM: 24, strengthMs: 4.2, yCapM: 105, phaseRad: 1.2, freqRadS: 0.4 },
+      ],
+    });
+
+    let worstStressTime = 0;
+    let maxStressAlt = 0;
+    for (const angleDeg of [40, 50, 62]) {
+      const stressRes = runHeadlessFlight(
+        endgameGlider,
+        { angleDeg, fillRatio: 0.35, targetPressureBar: 10.5 },
+        {
+          weather: extremeDualThermal,
+          seed: 1410 + angleDeg,
+          controlScript: (s) => {
+            const deployStage2 = s.canDeployStage2 && !s.stageDeployed && s.vy <= 4.5;
+            let pitchInput: -1 | 0 | 1 = 0;
+            if (s.stageDeployed && !s.onGround) {
+              const err = (7.0 * Math.PI) / 180 - s.alpha - 0.2 * s.omega;
+              if (err > 0.01) pitchInput = 1;
+              else if (err < -0.01) pitchInput = -1;
+            }
+            return { pitchInput, deployStage2 };
+          },
+        }
+      );
+      expect(stressRes.nanDetected).toBe(false);
+      expect(stressRes.settled).toBe(true);
+      expect(stressRes.flightTime).toBeLessThanOrEqual(55.02);
+      expect(stressRes.peakAltitude).toBeLessThanOrEqual(135);
+      worstStressTime = Math.max(worstStressTime, stressRes.flightTime);
+      maxStressAlt = Math.max(maxStressAlt, stressRes.peakAltitude);
+    }
+
+    // Inversion lid check: directly above yCapM, wy === 0
+    const lidSample = createAirFieldSample();
+    sampleAirField(withThermalClear, 105, 95, 1.0, lidSample);
+    expect(lidSample.wy).toBe(0);
+    // Below ground rise (y <= 3m), wy === 0
+    sampleAirField(withThermalClear, 105, 3, 1.0, lidSample);
+    expect(lidSample.wy).toBe(0);
+
+    // 2,000-step hot-path micro-benchmark with full weather active
+    const { state: benchState } = initFlight(
+      gliderLoadout,
+      { angleDeg: 48, fillRatio: 0.35, targetPressureBar: 6.0 },
+      { weather: extremeDualThermal, seed: 1499 }
+    );
+    const t0 = performance.now();
+    for (let i = 0; i < 2000 && !benchState.settled; i++) {
+      stepPhysics(benchState, { pitchInput: 0, deployStage2: false }, PHYSICS_CONSTANTS.FIXED_DT);
+    }
+    const elapsedMs = performance.now() - t0;
+
+    console.log('[U14]', {
+      noThermalX: +resNoTh.xFinal.toFixed(2),
+      noThermalAlt: +resNoTh.peakAltitude.toFixed(2),
+      withThermalX: +resTh.xFinal.toFixed(2),
+      withThermalAlt: +resTh.peakAltitude.toFixed(2),
+      thermalGainM: +(resTh.thermalGainM ?? 0).toFixed(2),
+      withThermalTime: +resTh.flightTime.toFixed(2),
+      worstStressTime: +worstStressTime.toFixed(2),
+      maxStressAlt: +maxStressAlt.toFixed(2),
+      bench2000StepsMs: +elapsedMs.toFixed(2),
+    });
+
+    expect(resTh.events.some((e) => e.type === 'thermal_enter')).toBe(true);
+    expect(resTh.events.some((e) => e.type === 'thermal_exit')).toBe(true);
+    expect(resTh.thermalGainM!).toBeGreaterThanOrEqual(5);
+    expect(resTh.xFinal).toBeGreaterThan(resNoTh.xFinal + 30);
+    expect(resTh.flightTime).toBeLessThan(55.0);
+    expect(elapsedMs).toBeLessThan(200);
   });
 });

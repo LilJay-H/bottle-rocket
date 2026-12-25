@@ -8,14 +8,15 @@ import {
   canDeployStage2Now,
   clamp,
   classifyStability,
-  createRng,
+  deriveStreamSeed,
   evaluateLoadout,
   initFlight,
+  RNG_DOMAIN_FLIGHT,
   runHeadlessFlight,
   sanitizeLaunchParams,
   stepPhysics,
 } from '../physics';
-import type { FlightState, SeededRng } from '../physics';
+import type { FlightState } from '../physics';
 import { createDefaultSave, SaveStore } from '../storage';
 import type { SaveData, StorageLike } from '../storage';
 import type {
@@ -31,7 +32,14 @@ import type {
   SimPhase,
   SimSnapshot,
   TrajectoryPoint,
+  WeatherKind,
+  WeatherProfile,
 } from '../types/contracts';
+import {
+  createStandardCalmWeather,
+  generateWeatherProfile,
+  isValidWeatherExperiment,
+} from '../weather';
 
 const C = PHYSICS_CONSTANTS;
 const RAD2DEG = 180 / Math.PI;
@@ -55,7 +63,6 @@ export class GameController implements GameActions {
   private activeSlot: PartSlot = 'bottle';
   private hoverPartId: string | null = null;
 
-  private rng: SeededRng;
   private overrides: {
     seed: number;
     windSpeed: number | null;
@@ -63,6 +70,8 @@ export class GameController implements GameActions {
     splitRoll: number | null;
     splitTimeRoll: number | null;
     timeScale: number;
+    weatherPreset: WeatherKind | null;
+    weatherOverride: Partial<WeatherProfile> | null;
   };
 
   // Launchpad state
@@ -96,7 +105,6 @@ export class GameController implements GameActions {
     this.saveData = this.store.load(this.unlockAll);
 
     const seed = options.seed ?? 12345;
-    this.rng = createRng(seed);
     this.overrides = {
       seed,
       windSpeed: options.windOverride ?? null,
@@ -104,6 +112,8 @@ export class GameController implements GameActions {
       splitRoll: null,
       splitTimeRoll: null,
       timeScale: 1,
+      weatherPreset: null,
+      weatherOverride: null,
     };
 
     this.currentPressureBar = this.saveData.lastLaunchParams.targetPressureBar;
@@ -132,22 +142,57 @@ export class GameController implements GameActions {
     this.store.save(this.saveData);
   }
 
-  private getEffectiveWind(): number {
-    if (this.overrides.windSpeed !== null) {
-      return this.overrides.windSpeed;
+  private getActiveWeather(): WeatherProfile {
+    const windowIndex =
+      this.saveData.launchCount < C.FREE_CALM_FLIGHTS
+        ? 0
+        : Math.max(1, this.saveData.weatherWindowIndex);
+
+    const hasWindOverride = this.overrides.windSpeed !== null;
+    const hasPresetOverride = this.overrides.weatherPreset !== null;
+    const hasFieldOverride = this.overrides.weatherOverride !== null;
+
+    if (!hasWindOverride && !hasPresetOverride && !hasFieldOverride) {
+      if (windowIndex === 0) {
+        return createStandardCalmWeather(0);
+      }
+      return generateWeatherProfile(
+        this.overrides.seed,
+        windowIndex,
+        this.saveData.bestDistance
+      );
     }
-    if (this.saveData.launchCount < C.FREE_CALM_FLIGHTS) {
-      return 0;
-    }
-    return this.saveData.currentWindSpeed;
+
+    const windPatch: Partial<WeatherProfile> = hasWindOverride
+      ? {
+          windGroundMs: this.overrides.windSpeed!,
+          windUpperMs: this.overrides.windSpeed!,
+          gustAmpMs: 0,
+        }
+      : {};
+
+    return generateWeatherProfile(
+      this.overrides.seed,
+      hasPresetOverride && windowIndex === 0 ? 1 : windowIndex,
+      this.saveData.bestDistance,
+      {
+        preset: this.overrides.weatherPreset ?? undefined,
+        ...(this.overrides.weatherOverride ?? {}),
+        ...windPatch,
+      }
+    );
   }
 
-  private rollNewWind(ensureNonZero = false): number {
-    let w = this.rng.range(C.WIND_MIN, C.WIND_MAX);
-    if (ensureNonZero && Math.abs(w) < 0.5) {
-      w = w >= 0 ? 0.8 : -0.8;
-    }
-    return Math.round(w * 10) / 10;
+  private getNextWeatherHint(): WeatherKind {
+    const nextIdx =
+      this.saveData.launchCount < C.FREE_CALM_FLIGHTS
+        ? 1
+        : Math.max(1, this.saveData.weatherWindowIndex) + 1;
+    return generateWeatherProfile(
+      this.overrides.seed,
+      nextIdx,
+      this.saveData.bestDistance
+    ).kind;
   }
 
   private prepareLaunchpadWind(): void {
@@ -157,7 +202,10 @@ export class GameController implements GameActions {
       !this.saveData.windIntroduced
     ) {
       this.saveData.windIntroduced = true;
-      this.saveData.currentWindSpeed = this.rollNewWind(true);
+      this.saveData.weatherWindowIndex = Math.max(1, this.saveData.weatherWindowIndex);
+      this.saveData.weatherValidFlightsInWindow = 0;
+      const active = this.getActiveWeather();
+      this.saveData.currentWindSpeed = active.windGroundMs;
       this.windNoticePending = true;
       this.persist();
     }
@@ -441,7 +489,8 @@ export class GameController implements GameActions {
     } else {
       // Fast-forward remaining flight deterministically
       let guard = 0;
-      while (!this.flight.settled && guard < 120 * 42) {
+      const maxGuard = Math.ceil(120 * (this.flight.maxFlightTime + 2));
+      while (!this.flight.settled && guard < maxGuard) {
         const ev = stepPhysics(
           this.flight,
           { pitchInput: 0, deployStage2: false },
@@ -496,14 +545,18 @@ export class GameController implements GameActions {
   // --- Simulation Loop ---
 
   private beginFlight(): void {
-    const windSpeed = this.getEffectiveWind();
-    const runSeed = Math.floor(this.rng.next() * 0x7fffffff);
+    const weather = this.getActiveWeather();
+    const runSeed = deriveStreamSeed(
+      this.overrides.seed,
+      RNG_DOMAIN_FLIGHT,
+      this.saveData.launchCount
+    );
 
     const { state, events } = initFlight(
       this.saveData.equipped,
       this.saveData.lastLaunchParams,
       {
-        windSpeed,
+        weather,
         seed: runSeed,
         burstRoll: this.overrides.burstRoll,
         splitRoll: this.overrides.splitRoll,
@@ -577,15 +630,25 @@ export class GameController implements GameActions {
       }
     }
 
-    // Wind reroll rule: after wind is introduced, re-roll every 3 valid flights
+    // Anti-SL weather window progression: advance every 3 valid experiments (GDD v1.5 §2.2)
+    const validWeatherExp = isValidWeatherExperiment({
+      burstOccurred: f.burstOccurred,
+      fillRatio: f.launchParams.fillRatio,
+      flightTime: f.t,
+      xFinal: f.x,
+    });
     if (
       this.overrides.windSpeed === null &&
       this.saveData.windIntroduced &&
-      !f.burstOccurred &&
-      this.saveData.validFlightCount > 0 &&
-      this.saveData.validFlightCount % C.WIND_REROLL_INTERVAL === 0
+      validWeatherExp
     ) {
-      this.saveData.currentWindSpeed = this.rollNewWind(false);
+      this.saveData.weatherValidFlightsInWindow += 1;
+      if (this.saveData.weatherValidFlightsInWindow >= C.WEATHER_WINDOW_FLIGHTS) {
+        this.saveData.weatherValidFlightsInWindow = 0;
+        this.saveData.weatherWindowIndex =
+          Math.max(1, this.saveData.weatherWindowIndex) + 1;
+        this.saveData.currentWindSpeed = this.getActiveWeather().windGroundMs;
+      }
     }
 
     this.phase = 'result';
@@ -710,6 +773,17 @@ export class GameController implements GameActions {
   // --- Read-only Snapshots & QA Bridge ---
 
   getEconomy(): EconomyState {
+    const inCalmPeriod = this.saveData.launchCount < C.FREE_CALM_FLIGHTS;
+    const weatherWindowIndex = inCalmPeriod
+      ? 0
+      : Math.max(1, this.saveData.weatherWindowIndex);
+    const weatherWindowRemaining = inCalmPeriod
+      ? C.FREE_CALM_FLIGHTS - this.saveData.launchCount
+      : Math.max(
+          1,
+          C.WEATHER_WINDOW_FLIGHTS - this.saveData.weatherValidFlightsInWindow
+        );
+
     return {
       money: this.saveData.money,
       bestDistance: this.saveData.bestDistance,
@@ -720,6 +794,8 @@ export class GameController implements GameActions {
       validFlightCount: this.saveData.validFlightCount,
       windIntroduced: this.saveData.windIntroduced,
       lastResult: this.lastResult,
+      weatherWindowIndex,
+      weatherWindowRemaining,
     };
   }
 
@@ -746,7 +822,8 @@ export class GameController implements GameActions {
     }
 
     const f = this.flight;
-    const windSpeed = f ? f.windSpeed : this.getEffectiveWind();
+    const activeWeather = f ? f.weather : this.getActiveWeather();
+    const windSpeed = f ? f.windSpeed : activeWeather.windGroundMs;
     const vBottle = resolvedLoadout.bottle.volumeL * 0.001;
     const maxWater = vBottle * C.RHO_WATER;
 
@@ -830,6 +907,13 @@ export class GameController implements GameActions {
       hoverPreviewPart,
       hoverEvaluation,
       activeSlot: this.activeSlot,
+
+      weather: activeWeather,
+      nextWeatherHint: this.getNextWeatherHint(),
+      wetness: f ? f.wetness : 0,
+      localWindX: f ? f.windSample.wx : activeWeather.windGroundMs,
+      localWindY: f ? f.windSample.wy : 0,
+      inThermal: f ? f.inThermal : false,
     };
 
     this.cachedSnapshot = snap;
@@ -839,7 +923,6 @@ export class GameController implements GameActions {
   setOverrides(overrides: QAOverrides): void {
     if (overrides.seed !== undefined && Number.isFinite(overrides.seed)) {
       this.overrides.seed = Math.floor(overrides.seed);
-      this.rng = createRng(this.overrides.seed);
     }
     if (overrides.windSpeed !== undefined) {
       this.overrides.windSpeed = overrides.windSpeed;
@@ -852,6 +935,12 @@ export class GameController implements GameActions {
     }
     if (overrides.splitTimeRoll !== undefined) {
       this.overrides.splitTimeRoll = overrides.splitTimeRoll;
+    }
+    if (overrides.weatherPreset !== undefined) {
+      this.overrides.weatherPreset = overrides.weatherPreset;
+    }
+    if (overrides.weatherOverride !== undefined) {
+      this.overrides.weatherOverride = overrides.weatherOverride;
     }
     if (
       overrides.timeScale !== undefined &&

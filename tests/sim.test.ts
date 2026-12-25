@@ -5,6 +5,10 @@ import { ALL_PARTS } from '../src/catalog';
 import { GameController, parseURLQAConfig } from '../src/sim';
 import { SAVE_STORAGE_KEY, SaveStore } from '../src/storage';
 import type { StorageLike } from '../src/storage';
+import {
+  generateWeatherProfile,
+  isValidWeatherExperiment,
+} from '../src/weather';
 
 function createMemoryStorage(): StorageLike & { dump(): Record<string, string> } {
   const map = new Map<string, string>();
@@ -173,11 +177,7 @@ describe('Simulation Controller, Economy, Wind Rules & Storage', () => {
     expect(ctrlAll.getEconomy().unlockedIds.length).toBe(ALL_PARTS.length);
   });
 
-  it('keeps src/physics/ 100% pure (zero DOM, Canvas, Audio, window, Math.random)', () => {
-    const physicsDir = join(process.cwd(), 'src', 'physics');
-    const files = readdirSync(physicsDir).filter((f) => f.endsWith('.ts'));
-    expect(files.length).toBeGreaterThanOrEqual(4);
-
+  it('keeps src/physics/ and src/weather/ 100% pure (zero DOM, Canvas, Audio, window, Math.random, zero cycle)', () => {
     const forbidden = [
       /\bwindow\b/,
       /\bdocument\b/,
@@ -187,11 +187,94 @@ describe('Simulation Controller, Economy, Wind Rules & Storage', () => {
       /\blocalStorage\b/,
     ];
 
-    for (const file of files) {
-      const content = readFileSync(join(physicsDir, file), 'utf-8');
-      for (const pattern of forbidden) {
-        expect(content, `${file} must not match ${pattern}`).not.toMatch(pattern);
+    for (const subDir of ['physics', 'weather']) {
+      const dirPath = join(process.cwd(), 'src', subDir);
+      const files = readdirSync(dirPath).filter((f) => f.endsWith('.ts'));
+      expect(files.length).toBeGreaterThanOrEqual(3);
+
+      for (const file of files) {
+        const content = readFileSync(join(dirPath, file), 'utf-8');
+        for (const pattern of forbidden) {
+          expect(content, `${subDir}/${file} must not match ${pattern}`).not.toMatch(pattern);
+        }
+        if (subDir === 'weather') {
+          expect(content, `weather/${file} must not import flight/loadout`).not.toMatch(
+            /physics\/(flight|loadout|diagnose|index)/
+          );
+        }
       }
     }
+  });
+
+  it('enforces v1.5 weather generator rules: calm window 0, drizzle HWM>=60m gate & anti-SL valid experiment window', () => {
+    const w0 = generateWeatherProfile(999, 0, 0);
+    expect(w0.kind).toBe('standard_calm');
+    expect(w0.tempC).toBe(15);
+    expect(w0.pAmbPa).toBe(101325);
+    expect(w0.rhoAir).toBe(1.225);
+    expect(w0.thermals.length).toBe(0);
+
+    // HWM < 60m must never produce drizzle; HWM >= 60m unlocks all 3 phases
+    let lowClear = 0;
+    let lowCloudy = 0;
+    let lowDrizzle = 0;
+    let highDrizzle = 0;
+    for (let i = 1; i <= 200; i++) {
+      const low = generateWeatherProfile(2026, i, 45);
+      if (low.kind === 'clear_hot') lowClear++;
+      else if (low.kind === 'cloudy_shear') lowCloudy++;
+      else if (low.kind === 'drizzle') lowDrizzle++;
+
+      const high = generateWeatherProfile(2026, i, 80);
+      if (high.kind === 'drizzle') highDrizzle++;
+    }
+    expect(lowDrizzle).toBe(0);
+    expect(lowClear).toBeGreaterThan(80);
+    expect(lowCloudy).toBeGreaterThan(50);
+    expect(highDrizzle).toBeGreaterThan(25);
+
+    // Anti-SL valid experiment predicate
+    expect(
+      isValidWeatherExperiment({ burstOccurred: true, fillRatio: 0.35, flightTime: 5, xFinal: 50 })
+    ).toBe(false);
+    expect(
+      isValidWeatherExperiment({ burstOccurred: false, fillRatio: 0.05, flightTime: 2.0, xFinal: 10 })
+    ).toBe(false);
+    expect(
+      isValidWeatherExperiment({ burstOccurred: false, fillRatio: 0.35, flightTime: 1.0, xFinal: 10 })
+    ).toBe(false);
+    expect(
+      isValidWeatherExperiment({ burstOccurred: false, fillRatio: 0.35, flightTime: 2.0, xFinal: 12 })
+    ).toBe(true);
+
+    // Anti-SL in GameController: 0% dry launches after launch 4 do NOT advance weather window
+    const storage = createMemoryStorage();
+    const ctrl = new GameController({ storage, seed: 888 });
+    for (let i = 0; i < 3; i++) {
+      ctrl.goToLaunchpad();
+      ctrl.startLaunch(true);
+      ctrl.skipLanding();
+    }
+    ctrl.goToLaunchpad();
+    expect(ctrl.getEconomy().weatherWindowIndex).toBe(1);
+
+    // Spam 4 dry (0% water) launches -> windowIndex must stay locked at 1!
+    for (let i = 0; i < 4; i++) {
+      ctrl.goToLaunchpad();
+      ctrl.setFillRatio(0);
+      ctrl.startLaunch(true);
+      ctrl.skipLanding();
+    }
+    expect(ctrl.getEconomy().weatherWindowIndex).toBe(1);
+
+    // Now perform 3 valid launches (35% water, safe 2.8 bar even in clear_hot) -> advances windowIndex from 1 to 2
+    for (let i = 0; i < 3; i++) {
+      ctrl.goToLaunchpad();
+      ctrl.setFillRatio(0.35);
+      ctrl.setTargetPressure(2.8);
+      ctrl.startLaunch(true);
+      ctrl.skipLanding();
+    }
+    expect(ctrl.getEconomy().weatherWindowIndex).toBe(2);
   });
 });

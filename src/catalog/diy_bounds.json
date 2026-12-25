@@ -1,0 +1,50 @@
+{
+  "ballast": {
+    "minKg": 0,
+    "maxKg": 0.05,
+    "stepKg": 0.005,
+    "minS": 0.15,
+    "maxS": 0.95,
+    "defaultMassKg": 0,
+    "defaultS": 0.9,
+    "unlockHwmM": 0
+  },
+  "tape": {
+    "wrapLevels": [0, 1, 2],
+    "massPerWrapKg": 0.006,
+    "sTape": 0.45,
+    "cdAddPerWrap": 0.012,
+    "pSafeBonusBar": [0, 0.65, 1.25],
+    "splitProbReductionPerWrap": 0.3,
+    "waterproofMassKg": 0.005,
+    "waterproofFactor": 0.15,
+    "unlockHwmM": 0
+  },
+  "nozzleBore": {
+    "optionsMm": [6, 8, 10, 12, 14],
+    "minMm": 6,
+    "maxMm": 14,
+    "unlockHwmM": 25
+  },
+  "propellant": {
+    "unlockHwmM": 25
+  },
+  "fin": {
+    "scaleOptions": [0.75, 1.0, 1.25],
+    "minScale": 0.65,
+    "maxScale": 1.3,
+    "wingIncMinDeg": 0,
+    "wingIncMaxDeg": 4,
+    "trimMinDeg": -1.5,
+    "trimMaxDeg": 1.5,
+    "unlockHwmM": 60
+  },
+  "launchRail": {
+    "optionsM": [0.15, 0.7],
+    "defaultM": 0.15,
+    "minM": 0.15,
+    "maxM": 0.8,
+    "muFriction": 0.04,
+    "unlockHwmM": 60
+  }
+}

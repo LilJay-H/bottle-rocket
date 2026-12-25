@@ -26,6 +26,15 @@ function validateConstants(raw: RawConstants): PhysicsConstants {
   if (raw.MIN_FILL_RATIO < 0 || raw.MAX_FILL_RATIO > 1) {
     throw new Error('Invalid fill ratio bounds in constants.json');
   }
+  if (raw.A_NOZ_REF <= 0 || raw.R_AIR <= 0) {
+    throw new Error('Invalid A_NOZ_REF or R_AIR in constants.json');
+  }
+  if (raw.AIR_TAIL_TAU_MIN <= 0 || raw.AIR_TAIL_TAU_MIN >= raw.AIR_TAIL_TAU_MAX) {
+    throw new Error('Invalid AIR_TAIL_TAU bounds in constants.json');
+  }
+  if (raw.THERMAL_HARD_MAX_FLIGHT_TIME < raw.HARD_MAX_FLIGHT_TIME) {
+    throw new Error('THERMAL_HARD_MAX_FLIGHT_TIME must be >= HARD_MAX_FLIGHT_TIME');
+  }
   return Object.freeze({
     ...raw,
     FIXED_DT: 1 / raw.PHYSICS_HZ,

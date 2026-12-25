@@ -1,0 +1,81 @@
+{
+  "shearRefHeightM": 40.0,
+  "shearExponent": 0.45,
+  "maxWindDeltaMs": 5.5,
+  "gustOmega1Range": [0.55, 0.95],
+  "gustGoldenRatio": 1.61803398875,
+  "thermalFreqRange": [0.25, 0.55],
+  "thermalZones": [
+    [55, 150],
+    [220, 380]
+  ],
+  "standardCalm": {
+    "kind": "standard_calm",
+    "label": "平静晴朗",
+    "tempC": 15,
+    "pAmbHpa": 1013.25,
+    "windGroundMs": 0,
+    "windUpperMs": 0,
+    "gustAmpMs": 0,
+    "pSafeMult": 1.0,
+    "pSafeDeltaBar": 0,
+    "padWetnessInit": 0,
+    "rainRatePerSec": 0
+  },
+  "phases": {
+    "clear_hot": {
+      "kind": "clear_hot",
+      "label": "晴热微湍",
+      "weight": 0.45,
+      "unlockHwmM": 0,
+      "tempCRange": [28, 38],
+      "pAmbHpaRange": [985, 1008],
+      "windGroundRange": [-2.5, 2.5],
+      "windUpperRange": [-3.8, 3.8],
+      "gustAmpRange": [0.3, 1.1],
+      "pSafeMult": 1.0,
+      "padWetnessRange": [0, 0],
+      "rainRateRange": [0, 0],
+      "thermalCountRange": [1, 2],
+      "thermalStrengthRange": [2.5, 4.2],
+      "thermalSigmaRange": [15, 24],
+      "thermalYCapRange": [75, 105]
+    },
+    "cloudy_shear": {
+      "kind": "cloudy_shear",
+      "label": "多云切变",
+      "weight": 0.3,
+      "unlockHwmM": 0,
+      "tempCRange": [10, 22],
+      "pAmbHpaRange": [1002, 1022],
+      "windGroundRange": [-3.0, 3.0],
+      "windUpperRange": [-4.5, 4.5],
+      "gustAmpRange": [0.5, 1.4],
+      "pSafeMult": 1.0,
+      "padWetnessRange": [0, 0],
+      "rainRateRange": [0, 0],
+      "thermalCountRange": [0, 0],
+      "thermalStrengthRange": [0, 0],
+      "thermalSigmaRange": [15, 24],
+      "thermalYCapRange": [75, 105]
+    },
+    "drizzle": {
+      "kind": "drizzle",
+      "label": "湿冷微雨",
+      "weight": 0.25,
+      "unlockHwmM": 60,
+      "tempCRange": [2, 12],
+      "pAmbHpaRange": [1008, 1030],
+      "windGroundRange": [-2.5, 2.5],
+      "windUpperRange": [-3.8, 3.8],
+      "gustAmpRange": [0.2, 1.0],
+      "pSafeMult": 1.08,
+      "padWetnessRange": [0.25, 0.5],
+      "rainRateRange": [0.025, 0.065],
+      "thermalCountRange": [0, 0],
+      "thermalStrengthRange": [0, 0],
+      "thermalSigmaRange": [15, 24],
+      "thermalYCapRange": [75, 105]
+    }
+  }
+}

@@ -1,5 +1,8 @@
 import { MILESTONES, PHYSICS_CONSTANTS, resolveLoadout } from '../catalog';
 import type {
+  AirFieldSample,
+  BakedRocketSpec,
+  DiyConfig,
   FlightInput,
   FlightStage,
   GameEvent,
@@ -7,16 +10,30 @@ import type {
   HeadlessRunResult,
   LaunchParams,
   Loadout,
+  MassAeroScratch,
   ResolvedLoadout,
   TrajectoryPoint,
+  WeatherKind,
+  WeatherProfile,
 } from '../types/contracts';
+import {
+  createAirFieldSample,
+  createStandardCalmWeather,
+  generateWeatherProfile,
+  sampleAirField,
+} from '../weather';
 import { buildRunResult } from './diagnose';
-import { computeMassAeroMetrics } from './loadout';
-import { createRng } from './rng';
+import {
+  computeMassAeroMetricsInto,
+  createDefaultBakedSpec,
+  createMassAeroScratch,
+} from './loadout';
+import { RNG_DOMAIN_FLIGHT, createRng, deriveStreamSeed } from './rng';
 
 const C = PHYSICS_CONSTANTS;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const EMPTY_EVENTS: readonly GameEvent[] = Object.freeze([]);
 
 export function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
@@ -37,25 +54,43 @@ export function computeStallFactor(alphaRad: number): number {
 }
 
 export interface FlightInitOptions {
-  windSpeed: number;
+  windSpeed?: number;
   seed?: number;
   burstRoll?: number | null;
   splitRoll?: number | null;
   splitTimeRoll?: number | null;
   prevBestDistance?: number;
   reachedMilestones?: readonly string[];
+  weather?: WeatherProfile | Partial<WeatherProfile>;
+  weatherPreset?: WeatherKind;
+  diy?: Partial<DiyConfig>;
+  bakedSpec?: BakedRocketSpec;
 }
 
 export interface FlightState {
   readonly loadout: Loadout;
   readonly resolved: ResolvedLoadout;
+  readonly baked: BakedRocketSpec;
+  readonly weather: WeatherProfile;
   readonly launchParams: LaunchParams;
-  readonly windSpeed: number;
+  readonly windSpeed: number; // ground reference wind for M1 compatibility
   readonly vBottle: number;
   readonly vAir0: number;
   readonly pTargetPa: number;
   readonly nozzleArea: number;
   readonly prevBestDistance: number;
+  readonly maxFlightTime: number;
+
+  // Pre-allocated Zero-GC scratch buffers for 120Hz substep hot path
+  readonly aeroScratch: MassAeroScratch;
+  readonly windSample: AirFieldSample;
+
+  // Launch rail geometry
+  readonly launchCos: number;
+  readonly launchSin: number;
+  railTravelM: number;
+  offRail: boolean;
+  offRailTime: number;
 
   stage: FlightStage;
   t: number;
@@ -80,6 +115,15 @@ export interface FlightState {
   sm: number;
   smInitial: number;
   smDry: number;
+
+  // Weather interaction state
+  wetness: number;
+  maxWetness: number;
+  paperWetWarned: boolean;
+  inThermal: boolean;
+  thermalEnterY: number;
+  thermalPeakY: number;
+  thermalGainM: number;
 
   // Failure & control flags
   burstOccurred: boolean;
@@ -109,6 +153,7 @@ export interface FlightState {
   peakSpeed: number;
   peakQ: number;
   maxDistance: number;
+  maxEarlyAlphaDeg: number;
   minX: number;
   minY: number;
   nanDetected: boolean;
@@ -133,6 +178,72 @@ export function sanitizeLaunchParams(
   };
 }
 
+function isFullWeatherProfile(
+  w: WeatherProfile | Partial<WeatherProfile>
+): w is WeatherProfile {
+  return (
+    typeof w.windowIndex === 'number' &&
+    typeof w.kind === 'string' &&
+    typeof w.rhoAir === 'number' &&
+    typeof w.pAmbPa === 'number' &&
+    Array.isArray(w.thermals)
+  );
+}
+
+function resolveFlightWeather(options: FlightInitOptions, seed: number): WeatherProfile {
+  const hasWind =
+    options.windSpeed !== undefined && Number.isFinite(options.windSpeed);
+
+  if (options.weather && isFullWeatherProfile(options.weather)) {
+    if (
+      hasWind &&
+      options.windSpeed !== options.weather.windGroundMs &&
+      options.weather.kind === 'standard_calm'
+    ) {
+      return generateWeatherProfile(seed, options.weather.windowIndex, 100, {
+        ...options.weather,
+        windGroundMs: options.windSpeed,
+        windUpperMs: options.windSpeed,
+        gustAmpMs: 0,
+      });
+    }
+    return options.weather;
+  }
+
+  if (options.weather || options.weatherPreset) {
+    const partial = options.weather ?? {};
+    const windPatch =
+      hasWind &&
+      partial.windGroundMs === undefined &&
+      partial.windUpperMs === undefined
+        ? {
+            windGroundMs: options.windSpeed,
+            windUpperMs: options.windSpeed,
+            gustAmpMs: partial.gustAmpMs ?? 0,
+          }
+        : {};
+    const winIdx =
+      partial.windowIndex ?? (options.weatherPreset && options.weatherPreset !== 'standard_calm' ? 1 : 0);
+    return generateWeatherProfile(seed, winIdx, 100, {
+      preset: options.weatherPreset,
+      ...windPatch,
+      ...partial,
+    });
+  }
+
+  // Legacy M1 path: uniform constant horizontal windSpeed on standard_calm atmosphere
+  if (hasWind && options.windSpeed !== 0) {
+    return generateWeatherProfile(seed, 0, 0, {
+      kind: 'standard_calm',
+      windGroundMs: options.windSpeed,
+      windUpperMs: options.windSpeed,
+      gustAmpMs: 0,
+    });
+  }
+
+  return createStandardCalmWeather(0);
+}
+
 /**
  * Initialize a pure deterministic flight state.
  * Performs Stage 0 burst evaluation right at ignition.
@@ -140,13 +251,19 @@ export function sanitizeLaunchParams(
 export function initFlight(
   loadout: Loadout,
   rawParams: LaunchParams,
-  options: FlightInitOptions
+  options: FlightInitOptions = {}
 ): { state: FlightState; events: GameEvent[] } {
   const resolved = resolveLoadout(loadout);
   const params = sanitizeLaunchParams(loadout, rawParams);
-  const { bottle, nozzle } = resolved;
+  const seed = options.seed ?? 12345;
+  const weather = resolveFlightWeather(options, seed);
+  const baked =
+    options.bakedSpec ??
+    createDefaultBakedSpec(loadout, resolved, weather, options.diy);
 
-  const rng = createRng(options.seed ?? 12345);
+  // Isolated flight RNG stream
+  const flightSeed = deriveStreamSeed(seed, RNG_DOMAIN_FLIGHT, 0);
+  const rng = createRng(flightSeed);
   const burstRoll =
     options.burstRoll !== undefined && options.burstRoll !== null
       ? options.burstRoll
@@ -162,63 +279,103 @@ export function initFlight(
   const finSnapDir = rng.next() < 0.5 ? -1 : 1;
   const splitDir = rng.next() < 0.5 ? -1 : 1;
 
-  const vBottle = bottle.volumeL * 0.001;
-  const initialWaterMass = vBottle * params.fillRatio * C.RHO_WATER;
-  const vAir0 = Math.max(0.05 * vBottle, vBottle - initialWaterMass / C.RHO_WATER);
-  const pTargetPa = params.targetPressureBar * C.BAR_TO_PA;
-  const nozzleRadius = (nozzle.diameterMm * 0.001) * 0.5;
-  const nozzleArea = Math.PI * nozzleRadius * nozzleRadius;
+  const vBottle = baked.volumeM3;
+  const rhoProp = baked.propellantDensityKgM3;
+  const initialWaterMass = vBottle * params.fillRatio * rhoProp;
+  const vAir0 = Math.max(0.05 * vBottle, vBottle - initialWaterMass / rhoProp);
+
+  const effectiveTargetPressureBar =
+    params.targetPressureBar + baked.chemPressureBar;
+  const pTargetPa = effectiveTargetPressureBar * C.BAR_TO_PA;
+  const nozzleArea = baked.nozzleAreaM2;
   const theta0 = params.angleDeg * DEG2RAD;
 
-  const initMetrics = computeMassAeroMetrics(
-    resolved,
+  // Initial wetness on launchpad (drizzle affects paper/balsa parts)
+  const initialWetness = baked.hasWettablePart
+    ? clamp(weather.padWetnessInit * baked.waterproofFactor, 0, 1)
+    : 0;
+
+  const aeroScratch = createMassAeroScratch();
+  const windSample = createAirFieldSample();
+  sampleAirField(weather, 0, 0, 0, windSample);
+
+  computeMassAeroMetricsInto(
+    baked,
     initialWaterMass,
+    initialWetness,
     false,
     false,
-    false
+    false,
+    aeroScratch
   );
-  const dryMetrics = computeMassAeroMetrics(resolved, 0, false, false, false);
+  const smInitial = aeroScratch.sm;
+  const sCoMInitial = aeroScratch.sCoM;
+  const sCoPInitial = aeroScratch.sCoP;
+  const initialQBreakEff = aeroScratch.qBreakEff;
+
+  const dryScratch = createMassAeroScratch();
+  computeMassAeroMetricsInto(baked, 0, initialWetness, false, false, false, dryScratch);
+  const smDry = dryScratch.sm;
 
   const passedMilestoneIds = new Set<string>(options.reachedMilestones ?? []);
 
-  // Overpressure calculation (Stage 0)
+  // Overpressure calculation (Stage 0) using weather & tape effective limits
   const over =
-    params.targetPressureBar > bottle.pSafeBar
+    effectiveTargetPressureBar > baked.pSafeEffBar
       ? clamp(
-          (params.targetPressureBar - bottle.pSafeBar) /
-            Math.max(1e-6, bottle.pBurstBar - bottle.pSafeBar),
+          (effectiveTargetPressureBar - baked.pSafeEffBar) /
+            Math.max(1e-6, baked.pBurstEffBar - baked.pSafeEffBar),
           0,
           1
         )
       : 0;
   const burstProb = over * over;
   const burstOccurred =
-    params.targetPressureBar >= bottle.pBurstBar - 1e-9 ||
+    effectiveTargetPressureBar >= baked.pBurstEffBar - 1e-9 ||
     (over > 0 && burstRoll < burstProb);
 
   // Double-bottle split determination (only if survived burst & over > 0)
   let willSplit = false;
   let splitTime = 0.08;
-  if (!burstOccurred && bottle.canSplit && over > 0) {
-    const splitProb = clamp(Math.pow(over, 1.5) * 0.85, 0, 0.9);
+  if (!burstOccurred && baked.canSplit && over > 0) {
+    const splitProb = clamp(Math.pow(over, 1.5) * 0.85 * baked.splitProbMult, 0, 0.9);
     if (splitRoll < splitProb) {
       willSplit = true;
       splitTime = 0.02 + clamp(splitTimeRoll, 0, 1) * 0.12;
     }
   }
 
+  const maxFlightTime =
+    weather.thermals.length > 0
+      ? C.THERMAL_HARD_MAX_FLIGHT_TIME
+      : C.HARD_MAX_FLIGHT_TIME;
+
+  // Launch rail only engages when extended above baseline 0.15m stub (or standard rail <=0.15m leaves near-instantly)
+  const useExtendedRail = baked.launchRailLengthM > 0.151;
   const initEvents: GameEvent[] = [];
 
   const state: FlightState = {
     loadout: { ...loadout },
     resolved,
+    baked,
+    weather,
     launchParams: params,
-    windSpeed: options.windSpeed,
+    windSpeed: weather.windGroundMs,
     vBottle,
     vAir0,
     pTargetPa,
     nozzleArea,
     prevBestDistance: options.prevBestDistance ?? 0,
+    maxFlightTime,
+
+    aeroScratch,
+    windSample,
+
+    launchCos: Math.cos(theta0),
+    launchSin: Math.sin(theta0),
+    railTravelM: 0,
+    offRail: burstOccurred || !useExtendedRail,
+    offRailTime: burstOccurred || !useExtendedRail ? 0 : -1,
 
     stage: burstOccurred
       ? 'burst'
@@ -237,16 +394,24 @@ export function initFlight(
     qLat: 0,
 
     waterMass: burstOccurred ? 0 : initialWaterMass,
-    pressurePa: pTargetPa + C.P_ATM,
+    pressurePa: pTargetPa + weather.pAmbPa,
     dPEndPa: 0,
     airTailElapsed: 0,
     airTailDone: burstOccurred,
 
-    sCoM: initMetrics.sCoM,
-    sCoP: initMetrics.sCoP,
-    sm: initMetrics.sm,
-    smInitial: initMetrics.sm,
-    smDry: dryMetrics.sm,
+    sCoM: sCoMInitial,
+    sCoP: sCoPInitial,
+    sm: smInitial,
+    smInitial,
+    smDry,
+
+    wetness: initialWetness,
+    maxWetness: initialWetness,
+    paperWetWarned: false,
+    inThermal: false,
+    thermalEnterY: 0,
+    thermalPeakY: 0,
+    thermalGainM: 0,
 
     burstOccurred,
     willSplit,
@@ -274,6 +439,7 @@ export function initFlight(
     peakSpeed: 0,
     peakQ: 0,
     maxDistance: 0,
+    maxEarlyAlphaDeg: 0,
     minX: 0,
     minY: 0,
     nanDetected: false,
@@ -290,7 +456,7 @@ export function initFlight(
       time: 0,
       x: 0,
       y: 0,
-      pressureBar: params.targetPressureBar,
+      pressureBar: effectiveTargetPressureBar,
       overRatio: over,
       noseLaunchVx: Math.cos(noseAngle) * noseSpeed,
       noseLaunchVy: Math.sin(noseAngle) * noseSpeed,
@@ -302,18 +468,38 @@ export function initFlight(
       reason: 'burst',
     });
   } else {
+    if (baked.chemPressureBar > 0) {
+      initEvents.push({
+        type: 'chem_foam_surge',
+        time: 0,
+        pressureBar: effectiveTargetPressureBar,
+      });
+    }
     initEvents.push({
       type: 'ignition',
       time: 0,
       x: 0,
       y: 0,
-      pressureBar: params.targetPressureBar,
+      pressureBar: effectiveTargetPressureBar,
       fillRatio: params.fillRatio,
       angleDeg: params.angleDeg,
     });
+    if (
+      baked.hasWettablePart &&
+      initialWetness >= C.WET_WARNING_THRESHOLD
+    ) {
+      state.paperWetWarned = true;
+      initEvents.push({
+        type: 'paper_wet_warning',
+        time: 0,
+        wetness: initialWetness,
+        qBreakEff: initialQBreakEff,
+      });
+    }
     // Dry launch (0% water) enters air tail immediately
     if (initialWaterMass <= 1e-9) {
-      state.dPEndPa = Math.max(0, state.pressurePa - C.P_ATM) * (1 - nozzle.leakLoss);
+      state.dPEndPa =
+        Math.max(0, state.pressurePa - weather.pAmbPa) * (1 - baked.nozzleLeakLoss);
       initEvents.push({
         type: 'water_empty',
         time: 0,
@@ -336,30 +522,58 @@ export function canDeployStage2Now(state: FlightState): boolean {
     !state.onGround &&
     !state.finBroken &&
     !state.stageDeployed &&
-    state.resolved.avionics.hasStage2 &&
+    state.baked.hasStage2 &&
     state.airTailDone &&
     state.t >= C.STAGE2_MIN_TIME
   );
 }
 
+function finalizeThermalIfActive(
+  state: FlightState,
+  pushEvent: (ev: GameEvent) => void
+): void {
+  if (!state.inThermal) return;
+  state.inThermal = false;
+  const gain = Math.max(0, state.thermalPeakY - state.thermalEnterY);
+  state.thermalGainM += gain;
+  pushEvent({
+    type: 'thermal_exit',
+    time: state.t,
+    x: state.x,
+    y: state.y,
+    totalGainM: gain,
+  });
+}
+
 /**
  * Advance flight physics by one fixed substep dt (default 1/120 s).
- * Purely mutates the passed FlightState object and returns events emitted in this step.
+ * Purely mutates the passed FlightState object using pre-allocated scratch buffers (Zero-GC hot path)
+ * and returns events emitted in this step.
  */
 export function stepPhysics(
   state: FlightState,
   input: FlightInput,
   dt: number = C.FIXED_DT
-): GameEvent[] {
-  if (state.settled) return [];
+): readonly GameEvent[] {
+  if (state.settled) return EMPTY_EVENTS;
 
-  const stepEvents: GameEvent[] = [];
-  const { bottle, nose, fins, nozzle, avionics } = state.resolved;
+  let stepEvents: GameEvent[] | null = null;
+  const pushEvent = (ev: GameEvent): void => {
+    if (stepEvents === null) stepEvents = [];
+    stepEvents.push(ev);
+    state.events.push(ev);
+  };
+
+  const baked = state.baked;
+  const weather = state.weather;
+  const pAmb = weather.pAmbPa;
+  const rhoProp = baked.propellantDensityKgM3;
   const nextT = state.t + dt;
 
-  // Hard flight ceiling safeguard
-  if (nextT >= C.HARD_MAX_FLIGHT_TIME) {
-    state.t = nextT;
+  // Dynamic hard flight ceiling safeguard (39.5s standard, 55.0s with thermals)
+  if (nextT >= state.maxFlightTime) {
+    state.t = state.maxFlightTime;
+    finalizeThermalIfActive(state, pushEvent);
     state.onGround = true;
     state.y = Math.max(0, state.y);
     state.vx = 0;
@@ -367,21 +581,20 @@ export function stepPhysics(
     state.omega = 0;
     state.stage = 'settled';
     state.settled = true;
-    stepEvents.push({
+    pushEvent({
       type: 'settle',
       time: state.t,
       xFinal: state.x,
       reason: 'timeout',
     });
-    state.events.push(...stepEvents);
-    return stepEvents;
+    return stepEvents ?? EMPTY_EVENTS;
   }
 
   // Stage 2 deploy check (before aero computation so deployed wing takes effect immediately)
   if (input.deployStage2 && canDeployStage2Now(state)) {
     state.stageDeployed = true;
     state.stageDeployPerfect = Math.abs(state.vy) <= C.STAGE2_PERFECT_VY_MAX;
-    stepEvents.push({
+    pushEvent({
       type: 'stage_deploy',
       time: state.t,
       x: state.x,
@@ -391,13 +604,15 @@ export function stepPhysics(
     });
   }
 
-  // Current mass, CoM, CoP, SM, Moment of Inertia
-  const metrics = computeMassAeroMetrics(
-    state.resolved,
+  // Current mass, CoM, CoP, SM, Moment of Inertia (Zero-GC in-place)
+  const metrics = computeMassAeroMetricsInto(
+    baked,
     state.waterMass,
+    state.wetness,
     state.finBroken,
     state.stageDeployed,
-    state.stageDeployPerfect
+    state.stageDeployPerfect,
+    state.aeroScratch
   );
   state.sCoM = metrics.sCoM;
   state.sCoP = metrics.sCoP;
@@ -414,6 +629,7 @@ export function stepPhysics(
     state.q = 0;
     state.qLat = 0;
     state.alpha = 0;
+    finalizeThermalIfActive(state, pushEvent);
 
     // Ground friction (no wing lift on ground)
     const aFric = C.GROUND_FRICTION_G * C.G;
@@ -458,7 +674,7 @@ export function stepPhysics(
           : state.buried
             ? 'buried'
             : 'stopped';
-      stepEvents.push({
+      pushEvent({
         type: 'settle',
         time: state.t,
         xFinal: state.x,
@@ -466,9 +682,8 @@ export function stepPhysics(
       });
     }
 
-    updateTelemetry(state, stepEvents);
-    state.events.push(...stepEvents);
-    return stepEvents;
+    updateTelemetry(state, pushEvent);
+    return stepEvents ?? EMPTY_EVENTS;
   }
 
   // --- Airborne physics ---
@@ -484,13 +699,14 @@ export function stepPhysics(
       state.isSplit = true;
       state.waterMass = 0;
       state.airTailDone = true;
+      state.offRail = true;
       state.stage = 'coasting';
       state.omega = clamp(
         state.omega + state.splitDir * 18.0,
         -C.OMEGA_MAX,
         C.OMEGA_MAX
       );
-      stepEvents.push({
+      pushEvent({
         type: 'bottle_split',
         time: state.t,
         x: state.x,
@@ -503,20 +719,19 @@ export function stepPhysics(
     } else if (state.waterMass > 1e-9) {
       const vAir = Math.max(
         0.05 * state.vBottle,
-        state.vBottle - state.waterMass / C.RHO_WATER
+        state.vBottle - state.waterMass / rhoProp
       );
       const pAbs =
-        (state.pTargetPa + C.P_ATM) * Math.pow(state.vAir0 / vAir, C.GAMMA);
+        (state.pTargetPa + pAmb) * Math.pow(state.vAir0 / vAir, C.GAMMA);
       state.pressurePa = pAbs;
-      const dP = Math.max(0, pAbs - C.P_ATM) * (1 - nozzle.leakLoss);
-      const vExit = C.C_NOZZLE * Math.sqrt((2 * dP) / C.RHO_WATER);
-      const dmRate = C.RHO_WATER * state.nozzleArea * vExit;
+      const dP = Math.max(0, pAbs - pAmb) * (1 - baked.nozzleLeakLoss);
+      const vExit = baked.nozzleCdEff * Math.sqrt((2 * dP) / rhoProp);
+      const dmRate = rhoProp * state.nozzleArea * vExit;
       const dmStep = Math.min(state.waterMass, dmRate * dt);
       const dtEff = dmRate > 1e-12 ? dmStep / dmRate : 0;
 
       if (dtEff > 0) {
-        const fThrust = dmRate * vExit * nozzle.thrustBoost;
-        // Average thrust over substep via dtEff / dt
+        const fThrust = dmRate * vExit * baked.nozzleThrustBoost;
         const fThrustStep = fThrust * (dtEff / dt);
         fx += fThrustStep * cosT;
         fy += fThrustStep * sinT;
@@ -528,12 +743,12 @@ export function stepPhysics(
         state.waterMass = 0;
         const vAirEnd = state.vBottle;
         const pAbsEnd =
-          (state.pTargetPa + C.P_ATM) * Math.pow(state.vAir0 / vAirEnd, C.GAMMA);
+          (state.pTargetPa + pAmb) * Math.pow(state.vAir0 / vAirEnd, C.GAMMA);
         state.pressurePa = pAbsEnd;
-        state.dPEndPa = Math.max(0, pAbsEnd - C.P_ATM) * (1 - nozzle.leakLoss);
+        state.dPEndPa = Math.max(0, pAbsEnd - pAmb) * (1 - baked.nozzleLeakLoss);
         state.airTailElapsed = 0;
         state.stage = 'air_tail';
-        stepEvents.push({
+        pushEvent({
           type: 'water_empty',
           time: nextT,
           x: state.x,
@@ -543,25 +758,25 @@ export function stepPhysics(
       }
     }
   } else if (state.stage === 'air_tail') {
-    // Stage 1B: Exponentially decaying air tail thrust (0.06s)
+    // Stage 1B: Area-conserved exponentially decaying air tail thrust
+    const tauTail = baked.airTailTauSec;
     const fTail =
       C.AIR_TAIL_COEFF *
       state.nozzleArea *
       state.dPEndPa *
-      Math.exp(-state.airTailElapsed / C.AIR_TAIL_TAU);
+      Math.exp(-state.airTailElapsed / tauTail);
     fx += fTail * cosT;
     fy += fTail * sinT;
 
     state.airTailElapsed += dt;
     state.pressurePa =
-      C.P_ATM +
-      state.dPEndPa * Math.exp(-state.airTailElapsed / C.AIR_TAIL_TAU);
+      pAmb + state.dPEndPa * Math.exp(-state.airTailElapsed / tauTail);
 
-    if (state.airTailElapsed >= C.AIR_TAIL_DURATION) {
+    if (state.airTailElapsed >= baked.airTailDurationSec) {
       state.airTailDone = true;
-      state.pressurePa = C.P_ATM;
+      state.pressurePa = pAmb;
       state.stage = 'coasting';
-      stepEvents.push({
+      pushEvent({
         type: 'air_tail_end',
         time: nextT,
         x: state.x,
@@ -571,12 +786,71 @@ export function stepPhysics(
     }
   }
 
-  // Stage 2: Aerodynamics (active during all airborne motion)
-  const vRelX = state.vx - state.windSpeed;
-  const vRelY = state.vy;
+  // Stage 2: Sample spatial-temporal air field (Zero-GC)
+  const wind = sampleAirField(weather, state.x, state.y, state.t, state.windSample);
+
+  const vRelX = state.vx - wind.wx;
+  const vRelY = state.vy - wind.wy;
   const vRel = Math.hypot(vRelX, vRelY);
-  const q = 0.5 * C.RHO_AIR * vRel * vRel;
+  const q = 0.5 * weather.rhoAir * vRel * vRel;
   state.q = q;
+
+  // Rain wetting integration for paper / balsa parts
+  if (baked.hasWettablePart && weather.rainRatePerSec > 0 && state.wetness < 1) {
+    const dWet =
+      weather.rainRatePerSec *
+      baked.waterproofFactor *
+      (1 + 0.035 * vRel) *
+      (1 - state.wetness) *
+      dt;
+    state.wetness = clamp(state.wetness + dWet, 0, 1);
+    if (state.wetness > state.maxWetness) {
+      state.maxWetness = state.wetness;
+    }
+    // Refresh metrics in-place so qBreakEff & areaFinEff reflect updated wetness
+    computeMassAeroMetricsInto(
+      baked,
+      state.waterMass,
+      state.wetness,
+      state.finBroken,
+      state.stageDeployed,
+      state.stageDeployPerfect,
+      state.aeroScratch
+    );
+    state.sCoM = metrics.sCoM;
+    state.sCoP = metrics.sCoP;
+    state.sm = metrics.sm;
+
+    if (!state.paperWetWarned && state.wetness >= C.WET_WARNING_THRESHOLD) {
+      state.paperWetWarned = true;
+      pushEvent({
+        type: 'paper_wet_warning',
+        time: state.t,
+        wetness: state.wetness,
+        qBreakEff: metrics.qBreakEff,
+      });
+    }
+  }
+
+  // Thermal column enter / exit telemetry
+  if (wind.inThermal) {
+    if (!state.inThermal) {
+      state.inThermal = true;
+      state.thermalEnterY = state.y;
+      state.thermalPeakY = state.y;
+      pushEvent({
+        type: 'thermal_enter',
+        time: state.t,
+        x: state.x,
+        y: state.y,
+        updraftMs: wind.thermalUpdraftMs,
+      });
+    } else if (state.airTailDone && state.y > state.thermalPeakY) {
+      state.thermalPeakY = state.y;
+    }
+  } else if (state.inThermal) {
+    finalizeThermalIfActive(state, pushEvent);
+  }
 
   let alpha = 0;
   let qLat = 0;
@@ -587,16 +861,27 @@ export function stepPhysics(
     alpha = wrapPi(state.theta - phi);
     state.alpha = alpha;
 
+    if (
+      state.offRail &&
+      state.offRailTime >= 0 &&
+      state.t - state.offRailTime <= 0.35
+    ) {
+      const absAlphaDeg = Math.abs(alpha) * RAD2DEG;
+      if (absAlphaDeg > state.maxEarlyAlphaDeg) {
+        state.maxEarlyAlphaDeg = absAlphaDeg;
+      }
+    }
+
     const sinA = Math.sin(alpha);
     qLat = q * (0.25 + Math.abs(sinA));
     state.qLat = qLat;
 
-    // Fin snap check
+    // Fin snap check (uses wetness-attenuated qBreakEff)
     if (
       !state.finBroken &&
-      fins.areaFin > 0 &&
-      Number.isFinite(fins.qBreak) &&
-      qLat > fins.qBreak
+      baked.areaFinBase > 0 &&
+      Number.isFinite(metrics.qBreakEff) &&
+      qLat > metrics.qBreakEff
     ) {
       state.finBroken = true;
       state.omega = clamp(
@@ -604,62 +889,71 @@ export function stepPhysics(
         -C.OMEGA_MAX,
         C.OMEGA_MAX
       );
-      stepEvents.push({
+      pushEvent({
         type: 'fin_snap',
         time: state.t,
         x: state.x,
         y: state.y,
         qLat,
-        qBreak: fins.qBreak,
-        finId: fins.id,
+        qBreak: metrics.qBreakEff,
+        finId: state.resolved.fins.id,
       });
+      // Recompute aero metrics in-place (Zero-GC)
+      computeMassAeroMetricsInto(
+        baked,
+        state.waterMass,
+        state.wetness,
+        true,
+        state.stageDeployed,
+        state.stageDeployPerfect,
+        state.aeroScratch
+      );
+      state.sCoM = metrics.sCoM;
+      state.sCoP = metrics.sCoP;
+      state.sm = metrics.sm;
     }
 
-    // Re-read wing/fin metrics if fin just snapped
-    const aeroMetrics = state.finBroken
-      ? computeMassAeroMetrics(state.resolved, state.waterMass, true, state.stageDeployed, state.stageDeployPerfect)
-      : metrics;
-
-    // Parasitic drag (body + wing airfoil profile drag), reduced when active gyro trims attitude
+    // Parasitic drag (body + wing airfoil profile drag + wet roughness), reduced by active gyro trim
     const trimDragFactor =
-      !state.isSplit && !state.finBroken && avionics.activeTrimDragFactor > 0
-        ? avionics.activeTrimDragFactor
+      !state.isSplit && !state.finBroken && baked.activeTrimDragFactor > 0
+        ? baked.activeTrimDragFactor
         : 1.0;
-    const cdBase = Math.max(C.CD_MIN, bottle.cd0 * (1 + nose.cdMod));
+    const cdBaseEff = baked.cdBase * metrics.cdWetMult;
     const fDragPara =
       q *
-      (aeroMetrics.areaRef * (cdBase + C.C_D_ALPHA * sinA * sinA) +
-        aeroMetrics.activeAreaWing * C.C_D_WING) *
+      (metrics.areaRef * (cdBaseEff + C.C_D_ALPHA * sinA * sinA) +
+        metrics.activeAreaWing * C.C_D_WING) *
       trimDragFactor;
 
     // Lift & induced drag (only when active wing area > 0)
     let fLift = 0;
     let fDragInd = 0;
-    if (aeroMetrics.activeAreaWing > 0) {
-      const stallFactor = computeStallFactor(alpha);
+    if (metrics.activeAreaWing > 0) {
+      const alphaLift = wrapPi(alpha + baked.wingIncRad);
+      const stallFactor = computeStallFactor(alphaLift);
       const isNowStalling =
-        Math.abs(alpha) * RAD2DEG > C.STALL_START_DEG && q > 20;
+        Math.abs(alphaLift) * RAD2DEG > C.STALL_START_DEG && q > 20;
       if (isNowStalling !== state.stalling) {
         state.stalling = isNowStalling;
-        stepEvents.push({
+        pushEvent({
           type: 'stall_state',
           time: state.t,
           stalling: isNowStalling,
-          alphaDeg: alpha * RAD2DEG,
+          alphaDeg: alphaLift * RAD2DEG,
         });
       }
 
-      const cl = C.C_L_SLOPE * Math.sin(2 * alpha) * 0.5 * stallFactor;
-      fLift = q * aeroMetrics.activeAreaWing * cl;
+      const cl = C.C_L_SLOPE * Math.sin(2 * alphaLift) * 0.5 * stallFactor;
+      fLift = q * metrics.activeAreaWing * cl;
       fDragInd =
         (fLift * fLift) /
         Math.max(
           1e-4,
-          q * aeroMetrics.activeAreaWing * Math.PI * aeroMetrics.activeArEff
+          q * metrics.activeAreaWing * Math.PI * metrics.activeArEff
         );
     } else if (state.stalling) {
       state.stalling = false;
-      stepEvents.push({
+      pushEvent({
         type: 'stall_state',
         time: state.t,
         stalling: false,
@@ -680,26 +974,62 @@ export function stepPhysics(
     fx += fLift * -uy;
     fy += fLift * ux;
 
-    // Aerodynamic restoring/destabilizing torque
+    // Aerodynamic restoring/destabilizing torque (around trim equilibrium angle)
+    const alphaStab = wrapPi(alpha - baked.trimRad);
     tauAero =
       -q *
-      aeroMetrics.areaRef *
-      bottle.lengthM *
+      metrics.areaRef *
+      baked.lengthM *
       C.K_STAB *
-      aeroMetrics.sm *
-      sinA;
+      metrics.sm *
+      Math.sin(alphaStab);
   } else {
     state.alpha = 0;
     state.qLat = 0;
   }
 
-  // Control torque (only after water thrust or anytime with avionics, zero if split)
+  // Launch rail constrained motion (when extended rail > 0.15m is active)
+  if (!state.offRail) {
+    const fAlong = fx * state.launchCos + fy * state.launchSin;
+    const fNormal = Math.abs(-fx * state.launchSin + fy * state.launchCos);
+    const fric = C.RAIL_MU_FRICTION * fNormal;
+    let vAlong = state.vx * state.launchCos + state.vy * state.launchSin;
+    const fNetAlong = fAlong > fric ? fAlong - fric : fAlong < -fric ? fAlong + fric : 0;
+
+    vAlong += fNetAlong * invMass * dt;
+    if (vAlong < 0 && state.railTravelM <= 0) {
+      vAlong = 0;
+    }
+
+    state.vx = vAlong * state.launchCos;
+    state.vy = vAlong * state.launchSin;
+    state.railTravelM += vAlong * dt;
+    if (state.railTravelM < 0) state.railTravelM = 0;
+    state.x = state.railTravelM * state.launchCos;
+    state.y = state.railTravelM * state.launchSin;
+    state.omega = 0;
+    state.t = nextT;
+
+    if (
+      state.railTravelM >= baked.launchRailLengthM ||
+      (state.airTailDone && vAlong <= 0.1) ||
+      state.t >= 1.5
+    ) {
+      state.offRail = true;
+      state.offRailTime = state.t;
+    }
+
+    updateTelemetry(state, pushEvent);
+    return stepEvents ?? EMPTY_EVENTS;
+  }
+
+  // Control torque (zero if split)
   let tauCtrl = 0;
   let dampGyro = 0;
-  if (avionics.hasPitchControl && !state.isSplit) {
+  if (baked.hasPitchControl && !state.isSplit) {
     const pitchIn = clamp(input.pitchInput, -1, 1);
-    tauCtrl = pitchIn * (avionics.ctrlTorqueBase + avionics.ctrlTorqueQ * q);
-    dampGyro = avionics.gyroDamping;
+    tauCtrl = pitchIn * (baked.ctrlTorqueBase + baked.ctrlTorqueQ * q);
+    dampGyro = baked.gyroDamping;
   }
 
   // Angular integration with analytic exponential damping
@@ -731,6 +1061,11 @@ export function stepPhysics(
   state.y += state.vy * dt;
   state.t = nextT;
 
+  // Update peak altitude inside thermal after vertical integration
+  if (state.inThermal && state.airTailDone && state.y > state.thermalPeakY) {
+    state.thermalPeakY = state.y;
+  }
+
   // Backstop hay bale at x_min = -15.0 m
   if (state.x < C.X_MIN) {
     state.x = C.X_MIN;
@@ -740,6 +1075,7 @@ export function stepPhysics(
   // Stage 3: Ground contact check
   if (state.y <= 0) {
     state.y = 0;
+    finalizeThermalIfActive(state, pushEvent);
     if (state.vy < 0 && state.t > 0.02) {
       if (state.firstGroundTime < 0) {
         state.firstGroundTime = state.t;
@@ -762,14 +1098,14 @@ export function stepPhysics(
         state.onGround = true;
         state.buried = true;
         state.stage = 'landing';
-        if (nose.fragile && !state.noseCrumpled) {
+        if (baked.noseFragile && !state.noseCrumpled) {
           state.noseCrumpled = true;
-          stepEvents.push({
+          pushEvent({
             type: 'nose_crumple',
             time: state.t,
             x: state.x,
             impactSpeed,
-            noseId: nose.id,
+            noseId: state.resolved.nose.id,
           });
         }
       } else {
@@ -787,7 +1123,7 @@ export function stepPhysics(
           state.vx = vxNew;
           state.omega *= 0.5;
           state.stage = 'landing';
-          stepEvents.push({
+          pushEvent({
             type: 'bounce',
             time: state.t,
             x: state.x,
@@ -804,7 +1140,11 @@ export function stepPhysics(
           state.stage = 'landing';
         }
       }
-    } else if (state.t > 0.15 && state.stage !== 'water_thrust' && state.stage !== 'air_tail') {
+    } else if (
+      state.t > 0.15 &&
+      state.stage !== 'water_thrust' &&
+      state.stage !== 'air_tail'
+    ) {
       // Skimming ground at vy >= 0 with negligible velocity after thrust
       if (state.firstGroundTime < 0) state.firstGroundTime = state.t;
       if (state.vy <= 0.1) {
@@ -828,7 +1168,7 @@ export function stepPhysics(
     state.onGround = true;
     state.stage = 'settled';
     state.settled = true;
-    stepEvents.push({
+    pushEvent({
       type: 'settle',
       time: state.t,
       xFinal: state.x,
@@ -836,12 +1176,14 @@ export function stepPhysics(
     });
   }
 
-  updateTelemetry(state, stepEvents);
-  state.events.push(...stepEvents);
-  return stepEvents;
+  updateTelemetry(state, pushEvent);
+  return stepEvents ?? EMPTY_EVENTS;
 }
 
-function updateTelemetry(state: FlightState, stepEvents: GameEvent[]): void {
+function updateTelemetry(
+  state: FlightState,
+  pushEvent: (ev: GameEvent) => void
+): void {
   if (
     !Number.isFinite(state.x) ||
     !Number.isFinite(state.y) ||
@@ -852,7 +1194,6 @@ function updateTelemetry(state: FlightState, stepEvents: GameEvent[]): void {
     !Number.isFinite(state.q)
   ) {
     state.nanDetected = true;
-    // Emergency clamp to prevent runaway corruption
     state.x = Number.isFinite(state.x) ? state.x : 0;
     state.y = Number.isFinite(state.y) ? Math.max(0, state.y) : 0;
     state.vx = 0;
@@ -878,7 +1219,7 @@ function updateTelemetry(state: FlightState, stepEvents: GameEvent[]): void {
     state.x > state.prevBestDistance
   ) {
     state.crossedBestRecord = true;
-    stepEvents.push({
+    pushEvent({
       type: 'cross_best_record',
       time: state.t,
       x: state.x,
@@ -887,10 +1228,11 @@ function updateTelemetry(state: FlightState, stepEvents: GameEvent[]): void {
   }
 
   // Milestone live events
-  for (const m of MILESTONES) {
+  for (let i = 0; i < MILESTONES.length; i++) {
+    const m = MILESTONES[i];
     if (!state.passedMilestoneIds.has(m.id) && state.x >= m.distance) {
       state.passedMilestoneIds.add(m.id);
-      stepEvents.push({
+      pushEvent({
         type: 'milestone_passed',
         time: state.t,
         milestoneId: m.id,
@@ -903,7 +1245,7 @@ function updateTelemetry(state: FlightState, stepEvents: GameEvent[]): void {
 
 /**
  * Run a complete deterministic headless flight from launch to settlement.
- * Used by Vitest suites (U01-U07) and QA headless runner hooks.
+ * Used by Vitest suites (U01-U14) and QA headless runner hooks.
  */
 export function runHeadlessFlight(
   loadout: Loadout,
@@ -911,16 +1253,20 @@ export function runHeadlessFlight(
   options: HeadlessRunOptions = {}
 ): HeadlessRunResult {
   const { state } = initFlight(loadout, launchParams, {
-    windSpeed: options.windSpeed ?? 0,
+    windSpeed: options.windSpeed,
     seed: options.seed ?? 12345,
     burstRoll: options.burstRoll,
     splitRoll: options.splitRoll,
     splitTimeRoll: options.splitTimeRoll,
     prevBestDistance: options.prevBestDistance ?? 0,
     reachedMilestones: options.reachedMilestones ?? [],
+    weather: options.weather,
+    weatherPreset: options.weatherPreset,
+    diy: options.diy,
   });
 
-  const maxTime = options.maxSimTime ?? 45;
+  const defaultMaxTime = state.weather.thermals.length > 0 ? 60 : 45;
+  const maxTime = options.maxSimTime ?? defaultMaxTime;
   const trail: TrajectoryPoint[] = [];
   let sampleCounter = 0;
 
@@ -1002,5 +1348,10 @@ export function runHeadlessFlight(
     events: state.events,
     result,
     trail,
+    maxWetness: state.maxWetness,
+    thermalGainM: state.thermalGainM,
+    pSafeEffBar: state.baked.pSafeEffBar,
+    weatherKind: state.weather.kind,
+    maxEarlyAlphaDeg: state.maxEarlyAlphaDeg,
   };
 }

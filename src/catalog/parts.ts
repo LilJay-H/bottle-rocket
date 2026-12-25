@@ -6,12 +6,29 @@ import type {
   Loadout,
   NosePart,
   NozzlePart,
+  PartMaterial,
   PartSlot,
   ResolvedLoadout,
 } from '../types/contracts';
 import rawParts from './parts.json';
 
 type RawPartsCatalog = typeof rawParts;
+
+const VALID_MATERIALS = new Set<PartMaterial>([
+  'pet',
+  'paper',
+  'foam',
+  'balsa',
+  'plastic',
+  'metal',
+]);
+
+function assertMaterial(val: unknown, label: string): PartMaterial {
+  if (typeof val !== 'string' || !VALID_MATERIALS.has(val as PartMaterial)) {
+    throw new Error(`Invalid material "${String(val)}" on ${label} in parts.json`);
+  }
+  return val as PartMaterial;
+}
 
 function assertFiniteNumber(val: unknown, label: string): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) {
@@ -39,6 +56,7 @@ function loadBottles(items: RawPartsCatalog['bottles']): readonly BottlePart[] {
       return Object.freeze({
         ...item,
         slot: 'bottle' as const,
+        material: assertMaterial(item.material, item.id),
         waterRange: [item.waterRange[0], item.waterRange[1]] as const,
         anchors: Object.freeze({ ...item.anchors }),
       });
@@ -58,6 +76,7 @@ function loadNoses(items: RawPartsCatalog['noses']): readonly NosePart[] {
       return Object.freeze({
         ...item,
         slot: 'nose' as const,
+        material: assertMaterial(item.material, item.id),
       });
     })
   );
@@ -80,6 +99,7 @@ function loadFins(items: RawPartsCatalog['fins']): readonly FinsPart[] {
       return Object.freeze({
         ...item,
         slot: 'fins' as const,
+        material: assertMaterial(item.material, item.id),
         qBreak,
       });
     })
@@ -94,11 +114,19 @@ function loadNozzles(items: RawPartsCatalog['nozzles']): readonly NozzlePart[] {
       }
       assertFiniteNumber(item.mass, `${item.id}.mass`);
       assertFiniteNumber(item.diameterMm, `${item.id}.diameterMm`);
+      const boreMinMm = assertFiniteNumber(item.boreMinMm, `${item.id}.boreMinMm`);
+      const boreMaxMm = assertFiniteNumber(item.boreMaxMm, `${item.id}.boreMaxMm`);
+      if (boreMinMm <= 0 || boreMinMm > boreMaxMm) {
+        throw new Error(`Nozzle part ${item.id}: invalid boreMinMm/boreMaxMm`);
+      }
       assertFiniteNumber(item.leakLoss, `${item.id}.leakLoss`);
       assertFiniteNumber(item.thrustBoost, `${item.id}.thrustBoost`);
       return Object.freeze({
         ...item,
         slot: 'nozzle' as const,
+        material: assertMaterial(item.material, item.id),
+        boreMinMm,
+        boreMaxMm,
       });
     })
   );
@@ -119,6 +147,7 @@ function loadAvionics(items: RawPartsCatalog['avionics']): readonly AvionicsPart
       return Object.freeze({
         ...item,
         slot: 'avionics' as const,
+        material: assertMaterial(item.material, item.id),
       });
     })
   );

@@ -1,0 +1,146 @@
+[
+  {
+    "id": "disc_t1_first_fail",
+    "title": "首次喜剧翻车",
+    "tier": "T1",
+    "unlockHwmM": 0,
+    "reward": 10,
+    "category": "failure",
+    "hint": "触发任意翻车称号，拿到第一笔意外科研补偿。"
+  },
+  {
+    "id": "disc_t1_stable_launch",
+    "title": "稳态起飞",
+    "tier": "T1",
+    "unlockHwmM": 0,
+    "reward": 15,
+    "category": "aerodynamics",
+    "hint": "静稳定裕度 SM > +0.05 且稳定飞过 20m（含配重滑轨救活裸瓶）。"
+  },
+  {
+    "id": "disc_t1_water_curve",
+    "title": "水气比对照实验",
+    "tier": "T1",
+    "unlockHwmM": 0,
+    "reward": 25,
+    "category": "diy",
+    "hint": "用 0.5L 矿泉水瓶分别测过 <10%、30%~40%、>65% 三组水量。"
+  },
+  {
+    "id": "disc_t1_red_edge",
+    "title": "红区边缘试探",
+    "tier": "T1",
+    "unlockHwmM": 0,
+    "reward": 15,
+    "category": "aerodynamics",
+    "hint": "以 >= 90% 有效安全耐压安全起飞且未爆瓶。"
+  },
+  {
+    "id": "disc_t2_fin_snap",
+    "title": "动压断翼教训",
+    "tier": "T2",
+    "unlockHwmM": 60,
+    "reward": 25,
+    "category": "failure",
+    "hint": "首次触发高速横向动压撕裂尾翼（fin_snap）。"
+  },
+  {
+    "id": "disc_t2_junk_limit",
+    "title": "破烂压榨极限",
+    "tier": "T2",
+    "unlockHwmM": 60,
+    "reward": 40,
+    "category": "diy",
+    "hint": "仅用 <= 1.5L 瓶身飞过 125m。"
+  },
+  {
+    "id": "disc_t2_propellant_debut",
+    "title": "魔改工质首秀",
+    "tier": "T2",
+    "unlockHwmM": 60,
+    "reward": 35,
+    "category": "diy",
+    "hint": "使用非自来水工质飞过 90m。"
+  },
+  {
+    "id": "disc_t2_control_var",
+    "title": "控制变量学者",
+    "tier": "T2",
+    "unlockHwmM": 60,
+    "reward": 50,
+    "category": "diy",
+    "hint": "钉选 Pin 基准线后，同套商店装备仅靠 DIY 与调参多飞 >= 25m。"
+  },
+  {
+    "id": "disc_t3_glide_master",
+    "title": "长距滑翔大师",
+    "tier": "T3",
+    "unlockHwmM": 220,
+    "reward": 50,
+    "category": "aerodynamics",
+    "hint": "推力完全结束后滑行增程 >= 100m。"
+  },
+  {
+    "id": "disc_t3_thermal_rider",
+    "title": "乘热而起",
+    "tier": "T3",
+    "unlockHwmM": 220,
+    "reward": 45,
+    "category": "weather",
+    "hint": "穿入热上升气流柱并获得净垂直抬升 >= 5m。"
+  },
+  {
+    "id": "disc_t3_headwind_grit",
+    "title": "逆风硬骨头",
+    "tier": "T3",
+    "unlockHwmM": 220,
+    "reward": 50,
+    "category": "weather",
+    "hint": "在地面或净逆风 <= -1.5 m/s 的气象窗口下飞过 260m。"
+  },
+  {
+    "id": "disc_t3_double_tamer",
+    "title": "双联风险驾驭",
+    "tier": "T3",
+    "unlockHwmM": 220,
+    "reward": 35,
+    "category": "aerodynamics",
+    "hint": "使用胶带双联长瓶且未腰斩飞过 320m。"
+  },
+  {
+    "id": "disc_w_shear_rider",
+    "title": "顺风穿层",
+    "tier": "weather",
+    "unlockHwmM": 0,
+    "reward": 30,
+    "category": "weather",
+    "hint": "在多云切变天气下利用高空风层飞过 80m。"
+  },
+  {
+    "id": "disc_w_rain_shield",
+    "title": "雨中防水护翼",
+    "tier": "weather",
+    "unlockHwmM": 60,
+    "reward": 30,
+    "category": "weather",
+    "hint": "湿冷微雨天气下使用防水封边保护纸质部件安全落地且零断翼。"
+  },
+  {
+    "id": "disc_w_hot_control",
+    "title": "高温控压高手",
+    "tier": "weather",
+    "unlockHwmM": 0,
+    "reward": 30,
+    "category": "weather",
+    "hint": "晴热微湍天气下安全控压未爆瓶并飞过 100m。"
+  },
+  {
+    "id": "disc_fun_syrup_lesson",
+    "title": "粘滞教训",
+    "tier": "fun",
+    "unlockHwmM": 25,
+    "reward": 0,
+    "category": "fun",
+    "hint": "亲自体验浓缩糖浆堵嘴推力暴跌的趣味科学印章。"
+  }
+]

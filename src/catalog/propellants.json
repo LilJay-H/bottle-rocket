@@ -1,0 +1,57 @@
+[
+  {
+    "id": "prop_water",
+    "name": "自来水",
+    "densityKgM3": 1000,
+    "nozzleCdMod": 1.0,
+    "chemPressureBar": 0,
+    "foamProtectRatio": 0,
+    "unlockPrice": 0,
+    "unlockHwmM": 0,
+    "description": "轻质大瓶全能基准工质，清澈稳定无额外副作用。"
+  },
+  {
+    "id": "prop_brine",
+    "name": "浓盐水",
+    "densityKgM3": 1200,
+    "nozzleCdMod": 0.99,
+    "chemPressureBar": 0,
+    "foamProtectRatio": 0,
+    "unlockPrice": 0,
+    "unlockHwmM": 25,
+    "description": "高密度盐水（1200 kg/m³），重载小瓶/高配重可显著增程，轻质大瓶乱灌反而略短。"
+  },
+  {
+    "id": "prop_soap",
+    "name": "洗洁精泡泡水",
+    "densityKgM3": 680,
+    "nozzleCdMod": 0.92,
+    "chemPressureBar": 0,
+    "foamProtectRatio": 0.13,
+    "unlockPrice": 0,
+    "unlockHwmM": 25,
+    "description": "两相低密度泡泡液（680 kg/m³），峰值动压直降约 13%，专护纸板与轻木脆翼。"
+  },
+  {
+    "id": "prop_cola_mentos",
+    "name": "可乐 + 薄荷糖",
+    "densityKgM3": 1040,
+    "nozzleCdMod": 0.94,
+    "chemPressureBar": 1.3,
+    "foamProtectRatio": 0,
+    "unlockPrice": 0,
+    "unlockHwmM": 25,
+    "description": "化学发泡叠加 +1.3 bar 表压（同步计入压力表红区），穷瓶逆天改命神器。"
+  },
+  {
+    "id": "prop_syrup",
+    "name": "浓缩糖浆",
+    "densityKgM3": 1350,
+    "nozzleCdMod": 0.8,
+    "chemPressureBar": 0,
+    "foamProtectRatio": 0,
+    "unlockPrice": 0,
+    "unlockHwmM": 25,
+    "description": "强粘滞高密液体，细孔严重堵嘴致推力暴跌，经典科学反面教材。"
+  }
+]

@@ -1,11 +1,14 @@
 export type PartSlot = 'bottle' | 'nose' | 'fins' | 'nozzle' | 'avionics';
 
+export type PartMaterial = 'pet' | 'paper' | 'foam' | 'balsa' | 'plastic' | 'metal';
+
 export interface PartBase {
   readonly id: string;
   readonly slot: PartSlot;
   readonly name: string;
   readonly price: number;
   readonly mass: number; // kg
+  readonly material?: PartMaterial;
   readonly description: string;
 }
 
@@ -47,6 +50,8 @@ export interface FinsPart extends PartBase {
 export interface NozzlePart extends PartBase {
   readonly slot: 'nozzle';
   readonly diameterMm: number; // inner nozzle diameter (mm)
+  readonly boreMinMm?: number; // DIY drillable minimum bore (mm)
+  readonly boreMaxMm?: number; // DIY drillable maximum bore (mm)
   readonly leakLoss: number; // pressure loss fraction (0..1)
   readonly thrustBoost: number; // thrust multiplier
 }
@@ -217,7 +222,272 @@ export type GameEvent =
       time: number;
       xFinal: number;
       reason: SettleReason;
+    }
+  | {
+      type: 'thermal_enter';
+      time: number;
+      x: number;
+      y: number;
+      updraftMs: number;
+    }
+  | {
+      type: 'thermal_exit';
+      time: number;
+      x: number;
+      y: number;
+      totalGainM: number;
+    }
+  | {
+      type: 'paper_wet_warning';
+      time: number;
+      wetness: number;
+      qBreakEff: number;
+    }
+  | {
+      type: 'chem_foam_surge';
+      time: number;
+      pressureBar: number;
+    }
+  | {
+      type: 'discovery_unlocked';
+      time: number;
+      discoveryId: string;
+      title: string;
+      reward: number;
     };
+
+// === v1.5 Propellant Catalog ===
+export type PropellantId =
+  | 'prop_water'
+  | 'prop_brine'
+  | 'prop_soap'
+  | 'prop_syrup'
+  | 'prop_cola_mentos';
+
+export interface PropellantDef {
+  readonly id: PropellantId;
+  readonly name: string;
+  readonly densityKgM3: number; // rho_w (kg/m^3)
+  readonly nozzleCdMod: number; // viscous / two-phase discharge multiplier
+  readonly chemPressureBar: number; // deterministic chemical pressure bonus (bar)
+  readonly foamProtectRatio: number; // visual / low-q foam indicator
+  readonly unlockPrice: number; // 0 = free once unlocked
+  readonly unlockHwmM: number; // HWM threshold to unlock
+  readonly description: string;
+}
+
+// === v1.5 Dynamic Weather Subsystem ===
+export type WeatherKind = 'standard_calm' | 'clear_hot' | 'cloudy_shear' | 'drizzle';
+
+export interface ThermalColumnDef {
+  readonly xCenterM: number;
+  readonly sigmaM: number; // Gaussian half-width [15, 24] m
+  readonly strengthMs: number; // core updraft [2.5, 4.2] m/s
+  readonly yCapM: number; // inversion lid [75, 105] m
+  readonly phaseRad: number; // slow pulsation phase
+  readonly freqRadS: number; // slow pulsation angular frequency
+}
+
+export interface WeatherProfile {
+  readonly windowIndex: number;
+  readonly kind: WeatherKind;
+  readonly label: string;
+  readonly windGroundMs: number;
+  readonly windUpperMs: number;
+  readonly shearRefHeightM: number; // default 40 m
+  readonly shearExponent: number; // default 0.45
+  readonly gustAmpMs: number;
+  readonly gustOmega1: number;
+  readonly gustPhi1: number;
+  readonly gustPhi2: number;
+  readonly tempC: number; // [0, 38], standard 15
+  readonly pAmbHpa: number; // [985, 1030], standard 1013.25
+  readonly pAmbPa: number; // pAmbHpa * 100, standard 101325
+  readonly rhoAir: number; // ideal gas density (kg/m^3), standard 1.225
+  readonly pSafeDeltaBar: number; // thermal pressure shift (<= 0 when hot)
+  readonly pSafeMult: number; // multiplicative safe pressure factor (1.08 in drizzle, 1.0 otherwise)
+  readonly padWetnessInit: number; // initial pad wetness [0, 0.55]
+  readonly rainRatePerSec: number; // airborne rain wetting rate [0, 0.065] s^-1
+  readonly thermals: readonly ThermalColumnDef[];
+}
+
+export interface AirFieldSample {
+  wx: number;
+  wy: number;
+  inThermal: boolean;
+  thermalUpdraftMs: number;
+}
+
+// === v1.5 DIY Config & Modifier Pipeline ===
+export interface DiyConfig {
+  ballastMassKg: number; // [0, 0.05] default 0
+  ballastS: number; // [0.15, 0.95] default 0.90
+  finScale: number; // 0.75 | 1.0 | 1.25 (or [0.65, 1.30]) default 1.0
+  wingIncDeg: number; // [0, 4] default 0
+  trimDeg: number; // [-1.5, +1.5] default 0
+  nozzleBoreMm: number | null; // null = current nozzle default diameterMm
+  tapeWraps: 0 | 1 | 2; // structural tape reinforcement wraps
+  waterproofTape: boolean; // waterproof edge seal for paper/balsa parts
+  propellantId: PropellantId; // default 'prop_water'
+  launchRailLengthM: number; // 0.15 | 0.70 (or [0.15, 0.80]) default 0.15
+}
+
+export interface BakedRocketSpec {
+  readonly loadout: Readonly<Loadout>;
+  readonly resolved: ResolvedLoadout;
+  readonly diy: Readonly<DiyConfig>;
+  readonly propellant: PropellantDef;
+
+  // Mass & geometry
+  readonly bottleMassKg: number;
+  readonly noseMassKg: number;
+  readonly finsMassKg: number;
+  readonly nozzleMassKg: number;
+  readonly avionicsMassKg: number;
+  readonly ballastMassKg: number;
+  readonly ballastS: number;
+  readonly tapeMassKg: number;
+  readonly tapeS: number;
+  readonly baseDryMassKg: number;
+
+  readonly volumeM3: number;
+  readonly lengthM: number;
+  readonly diameterM: number;
+  readonly areaRef: number;
+  readonly waterRange: readonly [number, number];
+  readonly anchors: BottleAnchors;
+
+  // Wetting sensitivity (0 = immune, 0.25 = balsa, 1.0 = paper)
+  readonly noseWettableFactor: number;
+  readonly finWettableFactor: number;
+  readonly hasWettablePart: boolean;
+  readonly waterproofFactor: number; // 1.0 normal, 0.15 waterproofTape
+
+  // Propulsion & nozzle
+  readonly nozzleDiameterMm: number;
+  readonly nozzleAreaM2: number;
+  readonly nozzleLeakLoss: number;
+  readonly nozzleThrustBoost: number;
+  readonly nozzleCdEff: number;
+  readonly propellantDensityKgM3: number;
+  readonly chemPressureBar: number;
+  readonly airTailTauSec: number;
+  readonly airTailDurationSec: number;
+
+  // Pressure & structural limits
+  readonly pSafeEffBar: number;
+  readonly pBurstEffBar: number;
+  readonly canSplit: boolean;
+  readonly splitProbMult: number;
+  readonly qBreakBasePa: number;
+
+  // Aerodynamics
+  readonly cdBase: number;
+  readonly copShift: number;
+  readonly areaFinBase: number;
+  readonly areaWingBase: number;
+  readonly arEffBase: number;
+  readonly wingIncRad: number;
+  readonly trimRad: number;
+  readonly launchRailLengthM: number;
+
+  // Avionics
+  readonly hasPitchControl: boolean;
+  readonly hasStage2: boolean;
+  readonly ctrlTorqueBase: number;
+  readonly ctrlTorqueQ: number;
+  readonly gyroDamping: number;
+  readonly activeTrimDragFactor: number;
+  readonly glideArBonus: number;
+  readonly stage2AreaWing: number;
+  readonly stage2AreaCap: number;
+  readonly stage2ArEff: number;
+  readonly stage2ArEffPerfect: number;
+  readonly noseFragile: boolean;
+}
+
+export interface MassAeroScratch {
+  dryMass: number;
+  waterMass: number;
+  totalMass: number;
+  areaRef: number;
+  sCoM: number;
+  sCoP: number;
+  sm: number;
+  momentOfInertia: number;
+  activeAreaFin: number;
+  activeAreaWing: number;
+  activeArEff: number;
+  qBreakEff: number;
+  cdWetMult: number;
+}
+
+// === v1.5 Research Discoveries, Telemetry Digest & Notebook ===
+export type DiscoveryCategory = 'failure' | 'diy' | 'weather' | 'aerodynamics' | 'fun';
+export type DiscoveryTier = 'T1' | 'T2' | 'T3' | 'weather' | 'fun';
+
+export interface DiscoveryDef {
+  readonly id: string;
+  readonly title: string;
+  readonly tier: DiscoveryTier;
+  readonly unlockHwmM: number;
+  readonly reward: number;
+  readonly category: DiscoveryCategory;
+  readonly hint: string;
+}
+
+export interface FlightTelemetryDigest {
+  readonly xFinal: number;
+  readonly peakAltitude: number;
+  readonly peakSpeed: number;
+  readonly peakQ: number;
+  readonly flightTime: number;
+  readonly totalRollDeg: number;
+  readonly maxWetness: number;
+  readonly thermalGainM: number;
+  readonly coastingGainM: number;
+  readonly isValidFlight: boolean;
+  readonly titleId: string;
+  readonly title: string;
+  readonly diagnosis: string;
+  readonly isFailure: boolean;
+  readonly triggeredDiscoveryIds: readonly string[];
+  readonly experimentSignature: string;
+}
+
+export interface PinnedExperiment {
+  readonly id: string;
+  readonly label: string;
+  readonly loadout: Readonly<Loadout>;
+  readonly diy: Readonly<DiyConfig>;
+  readonly launchParams: Readonly<LaunchParams>;
+  readonly weatherKind: WeatherKind;
+  readonly xFinal: number;
+  readonly peakQ?: number;
+  readonly finBroken?: boolean;
+  readonly trail: readonly TrajectoryPoint[];
+}
+
+export interface SaveDataV2 {
+  schemaVersion: 2;
+  money: number;
+  bestDistance: number;
+  unlockedIds: string[];
+  equipped: Loadout;
+  reachedMilestones: string[];
+  launchCount: number;
+  validFlightCount: number;
+  windIntroduced: boolean;
+  currentWindSpeed: number;
+  lastLaunchParams: LaunchParams;
+  ghostTrail: TrajectoryPoint[];
+  diyConfig: DiyConfig;
+  claimedDiscoveries: string[];
+  weatherSeed: number;
+  weatherWindowIndex: number;
+  weatherValidFlightsInWindow: number;
+  pinnedExperiment: PinnedExperiment | null;
+}
 
 export interface LoadoutEvaluation {
   readonly dryMass: number;
@@ -259,6 +529,8 @@ export interface RewardBreakdown {
   readonly recordReward: number;
   readonly milestoneReward: number;
   readonly failureSubsidy: number;
+  readonly discoveryReward?: number;
+  readonly newDiscoveries?: readonly DiscoveryDef[];
   readonly total: number;
 }
 
@@ -290,6 +562,9 @@ export interface EconomyState {
   readonly validFlightCount: number;
   readonly windIntroduced: boolean;
   readonly lastResult: RunResult | null;
+  readonly claimedDiscoveries?: readonly string[];
+  readonly weatherWindowIndex?: number;
+  readonly weatherWindowRemaining?: number;
 }
 
 export interface FlightInput {
@@ -364,6 +639,16 @@ export interface SimSnapshot {
   readonly hoverPreviewPart: AnyPart | null;
   readonly hoverEvaluation: LoadoutEvaluation | null;
   readonly activeSlot: PartSlot;
+
+  // v1.5 optional incremental fields (100% M1 backward compatible)
+  readonly diy?: Readonly<DiyConfig>;
+  readonly weather?: Readonly<WeatherProfile>;
+  readonly nextWeatherHint?: WeatherKind;
+  readonly wetness?: number;
+  readonly localWindX?: number;
+  readonly localWindY?: number;
+  readonly inThermal?: boolean;
+  readonly pinnedExperiment?: PinnedExperiment | null;
 }
 
 export interface GameActions {
@@ -384,6 +669,10 @@ export interface GameActions {
   retry(): void;
   dismissWindNotice(): void;
   resetSave(): void;
+  // v1.5 optional incremental actions
+  setDiyConfig?(patch: Partial<DiyConfig>): void;
+  pinLastFlight?(): void;
+  clearPinnedFlight?(): void;
 }
 
 export interface QAOverrides {
@@ -393,6 +682,8 @@ export interface QAOverrides {
   splitRoll?: number | null; // [0, 1), deterministic override for bottle_split check
   splitTimeRoll?: number | null; // [0, 1), deterministic override for split trigger time in [0.02, 0.14]s
   timeScale?: number; // visual/sim speed multiplier for QA
+  weatherPreset?: WeatherKind | null;
+  weatherOverride?: Partial<WeatherProfile> | null;
 }
 
 export interface HeadlessControlScript {
@@ -426,6 +717,10 @@ export interface HeadlessRunOptions {
   reachedMilestones?: readonly string[];
   controlScript?: HeadlessControlScript;
   recordTrail?: boolean;
+  // v1.5 incremental options
+  diy?: Partial<DiyConfig>;
+  weather?: WeatherProfile | Partial<WeatherProfile>;
+  weatherPreset?: WeatherKind;
 }
 
 export interface HeadlessRunResult {
@@ -452,6 +747,12 @@ export interface HeadlessRunResult {
   readonly events: readonly GameEvent[];
   readonly result: RunResult;
   readonly trail: readonly TrajectoryPoint[];
+  // v1.5 telemetry
+  readonly maxWetness?: number;
+  readonly thermalGainM?: number;
+  readonly pSafeEffBar?: number;
+  readonly weatherKind?: WeatherKind;
+  readonly maxEarlyAlphaDeg?: number;
 }
 
 export interface BottleRocketQA {
