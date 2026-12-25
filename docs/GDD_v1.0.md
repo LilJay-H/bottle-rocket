@@ -287,3 +287,12 @@
 | **E02** | Playwright | `Space` 防误触与空控交互 | 无空控不提示滑翔；装二段套件双击 `Space` 点火不在 `0.6s` 内误展开；过顶点按 `Space` 成功展开且 `A/D` 有效 |
 | **E03** | Playwright | 一键再发、幽灵线、风场第 4 发提示与性能 | 一键再发 `<100ms` 保留参数与幽灵线；第 4 发弹出起风提示；`console.error = 0`、`pageerror = 0`、飞行期 `fps >= 55` |
 | **E04** | Playwright | `1280×720` & `1440×900` 4 界面截图回归 | 工坊、发射台红区、飞行 HUD、结算卡无遮挡、无文字截断 |
+
+---
+
+## 附录 A：M1 实测校准变更记录（2026-12-25，对齐 Commit `ec5857d`）
+- `C_D_ALPHA`: `1.8 -> 4.8`（增强横滚宽面阻力，稳定约束 U01 裸配翻滚射程 `< 25m`）
+- `C_NOZZLE`: `0.90 -> 0.93`；`AIR_TAIL_COEFF`: `1.20 -> 0.62`
+- `fins_cardboard.qBreak`: `380 -> 260 Pa`（1.5L 峰值横向动压 `~285 Pa` 必断翼，0.5L 仅 `~65 Pa` 留足安全余量）
+- 新增翼型寄生阻力 `C_D_WING = 0.0165`，微调 `bottle_soda.cd0 = 0.24`、`nozzle_valve.thrustBoost = 1.20`、`avionics_stage2.stage2AreaWing = 0.036`（叠加上限 `0.060`），确保安全气压 `11 bar` 顶配 `~557m` 且 `< 35s`
+- `totalRollDeg` 统一按解卷绕俯仰角跨度 `maxThetaUnwrapped - minThetaUnwrapped` 统计，避免手操 `A/D` 滑翔误判为 `空中陀螺仪`
