@@ -1,17 +1,67 @@
+import { classifyWaterBucket } from '../notebook';
 import gameplay from '../catalog/gameplay.json';
 import {
   DISCOVERIES, PROPELLANTS, DIY_BOUNDS,
-  PARTS_BY_SLOT,
+  ALL_PARTS, PARTS_BY_SLOT,
   SLOT_LABELS,
   SLOT_ORDER,
 } from '../catalog';
 import { CanvasStage, RocketRenderer } from '../render';
 import type {
-  AnyPart, DiyConfig,
+  AnyPart, DiyConfig, RunResult,
   GameActions,
   PartSlot,
   SimSnapshot,
 } from '../types/contracts';
+
+const partTips: Record<string, string[]> = {
+  title_burst: ['bottle_cola', 'bottle_soda'],
+  title_bottle_split: ['bottle_soda'],
+  title_fin_snap: ['fins_plastic', 'nozzle_narrow'],
+  title_sky_gyro: ['fins_cardboard', 'nose_cardboard'],
+  title_tier_scientist: ['bottle_cola', 'nozzle_rubber'],
+  title_tier_newton: ['bottle_cola', 'nose_fairing'],
+  title_tier_agency: ['bottle_soda', 'fins_balsa_glider', 'avionics_servo'],
+};
+
+function resultAdvice(s: SimSnapshot, { titleId, diagnosis }: RunResult): string {
+  const { economy: e, loadout } = s;
+  const affordable = ALL_PARTS.filter(p =>
+    p.price > 0 && p.price <= e.money && !e.unlockedIds.includes(p.id) && loadout[p.slot] !== p.id
+  );
+  if (affordable.length) {
+    const part = partTips[titleId]?.map(id => affordable.find(p => p.id === id)).find(Boolean);
+    return part ? `${diagnosis}工坊可购：${part.name}（$${part.price}）。` : diagnosis;
+  }
+
+  const pending = (id: string) => DISCOVERIES.find(d =>
+    d.id === id && e.bestDistance >= d.unlockHwmM && !e.claimedDiscoveries?.includes(id)
+  );
+  const experiment = (d: typeof DISCOVERIES[number], action: string) =>
+    `手账「${d.title}」：${action}，完成 +$${d.reward}。`;
+  const water = pending('disc_t1_water_curve');
+  if (water) {
+    const missing = [5, 35, 70].filter(percent => {
+      const bucket = classifyWaterBucket(loadout.bottle, percent / 100, false);
+      return bucket && !s.waterBuckets?.includes(bucket);
+    });
+    if (missing.length) {
+      return experiment(water, `用普通矿泉水瓶，水量调至 ${missing.join('%、')}%${missing.length > 1 ? ' 各' : ' '}发一次且不爆瓶`);
+    }
+  }
+  const edge = pending('disc_t1_red_edge');
+  if (edge) {
+    const chem = (s.effectivePressureBar ?? s.currentPressureBar) - s.currentPressureBar;
+    const safe = s.evaluation.pSafeBar;
+    const target = Math.floor((safe - chem + 1e-6) * 10) / 10;
+    if (target >= 1 && target <= s.evaluation.pBurstBar && target + chem >= safe * 0.9) {
+      return experiment(edge, `气压滑条调至 ${target.toFixed(1)} bar，有效气压达到安全上限的 90% 且不爆瓶`);
+    }
+  }
+  const failure = pending('disc_t1_first_fail');
+  if (failure) return experiment(failure, '水量调到 0%、气压调到 1 bar，触发任意翻车称号');
+  return `${diagnosis}可挑战个人纪录，重复实验不再发奖。`;
+}
 
 const PHASE_LABELS: Record<string, string> = {
   workshop: '工坊组装',
@@ -784,7 +834,7 @@ export class GameUI {
       }`;
       this.resultTitleEl.textContent = r.title;
       this.resultTitleEl.className = `result-title${r.isFailure ? ' failure' : ''}`;
-      this.resultDiagnosisEl.textContent = [r.diagnosis, r.pinComparison?.summaryText].filter(Boolean).join(' · ');
+      this.resultDiagnosisEl.textContent = [resultAdvice(snapshot, r), r.pinComparison?.summaryText].filter(Boolean).join(' · ');
       const pin = this.root.querySelector<HTMLButtonElement>('#pin')!;
       pin.disabled = !snapshot.canPinLastFlight;
       pin.textContent = '📌 钉为基准';

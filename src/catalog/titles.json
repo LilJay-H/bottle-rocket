@@ -5,7 +5,7 @@
       "priority": 1,
       "title": "高压锅奇迹",
       "subsidy": 10,
-      "diagnosis": "气压超过瓶身耐压极限！调低气压，或去工坊换更厚的瓶子。",
+      "diagnosis": "气压超过瓶身耐压极限！调低气压。",
       "isFailure": true
     },
     "bottle_split": {
@@ -13,7 +13,7 @@
       "priority": 2,
       "title": "买一送一（物理）",
       "subsidy": 12,
-      "diagnosis": "胶带接缝扛不住超压冲击！退回安全气压或换一体高压舱。",
+      "diagnosis": "胶带接缝扛不住超压冲击！退回安全气压。",
       "isFailure": true
     },
     "reverse_record": {
@@ -29,7 +29,7 @@
       "priority": 4,
       "title": "尾翼离家出走",
       "subsidy": 12,
-      "diagnosis": "速度太猛把尾翼扯断了！换更结实的塑料翼，或改用收口喷嘴平滑加速。",
+      "diagnosis": "速度太猛把尾翼扯断了！降低发射气压，减小动压。",
       "isFailure": true
     },
     "dry_fart": {
@@ -53,7 +53,7 @@
       "priority": 7,
       "title": "空中陀螺仪",
       "subsidy": 10,
-      "diagnosis": "重心落后于风压中心导致空中翻滚！加个头锥配重或装上尾翼。",
+      "diagnosis": "重心落后于风压中心导致空中翻滚！把配重往箭头方向移。",
       "isFailure": true
     }
   },
@@ -80,25 +80,25 @@
       "id": "title_tier_agency",
       "minDistance": 120,
       "title": "小区航天局",
-      "diagnosis": "冲过社区小卖部！升级高压瓶身、轻木滑翔翼或空中操控模块以解锁滑翔潜能。"
+      "diagnosis": "冲过社区小卖部！"
     },
     {
       "id": "title_tier_newton",
       "minDistance": 60,
       "title": "牛顿点赞",
-      "diagnosis": "漂亮跃过教学楼围墙！继续优化水量与仰角，或换更大瓶身与低阻整流罩。"
+      "diagnosis": "漂亮跃过教学楼围墙！继续优化水量与仰角。"
     },
     {
       "id": "title_tier_scientist",
       "minDistance": 25,
       "title": "校园科学家",
-      "diagnosis": "稳稳飞过操场沙坑！现在攒经费换厚壁大瓶与橡胶塞喷嘴，射程将翻倍。"
+      "diagnosis": "稳稳飞过操场沙坑！"
     },
     {
       "id": "title_tier_rookie",
       "minDistance": 0,
       "title": "初出茅庐",
-      "diagnosis": "稳步起飞！调优仰角到 40°~50°、水量 30%~40%，或去工坊升级更强部件。"
+      "diagnosis": "稳步起飞！调优仰角到 40°~50°、水量 30%~40%。"
     }
   ]
 }
