@@ -580,7 +580,6 @@ export function stepPhysics(
   if (nextT >= state.maxFlightTime) {
     state.t = state.maxFlightTime;
     finalizeThermalIfActive(state);
-    state.onGround = true;
     state.y = Math.max(0, state.y);
     state.vx = 0;
     state.vy = 0;
@@ -953,7 +952,14 @@ export function stepPhysics(
       }
 
       const cl = C.C_L_SLOPE * Math.sin(2 * alphaLift) * 0.5 * stallFactor;
-      fLift = q * metrics.activeAreaWing * cl;
+      // Gradually unload the wing before the thermal deadline. Keep drag,
+      // gravity, impacts and ground friction active through the approach.
+      const remaining = state.maxFlightTime - state.t;
+      const liftScale = state.weather.thermals.length
+        ? clamp((remaining - C.SETTLE_MAX_GROUND_TIME) /
+            (C.THERMAL_LANDING_RESERVE - C.SETTLE_MAX_GROUND_TIME), 0, 1)
+        : 1;
+      fLift = q * metrics.activeAreaWing * cl * liftScale;
       fDragInd =
         (fLift * fLift) /
         Math.max(

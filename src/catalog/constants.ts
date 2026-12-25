@@ -14,6 +14,10 @@ function validateConstants(raw: RawConstants): PhysicsConstants {
       throw new Error(`Invalid physics constant "${key}": expected finite number`);
     }
   }
+  if (raw.THERMAL_LANDING_RESERVE <= raw.SETTLE_MAX_GROUND_TIME ||
+      raw.THERMAL_LANDING_RESERVE >= raw.THERMAL_HARD_MAX_FLIGHT_TIME) {
+    throw new Error('Invalid thermal landing reserve');
+  }
   if (raw.PHYSICS_HZ <= 0) {
     throw new Error('Invalid PHYSICS_HZ: must be > 0');
   }

@@ -755,8 +755,13 @@ export class GameController implements GameActions {
   }
 
   private finalizeFlight(_reasonOverride?: string): void {
-    if (!this.flight) return;
+    if (this.phase !== 'flight' || !this.flight?.settled) return;
     const f = this.flight;
+    // A watchdog abort is neither a win nor a loss. Never persist a partial run.
+    if (f.nanDetected || !Number.isFinite(f.x) || f.t >= f.maxFlightTime) {
+      this.goToLaunchpad();
+      return;
+    }
 
     const totalRollDeg = f.totalRollRad * RAD2DEG;
     const coastingGainM =
