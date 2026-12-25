@@ -16,14 +16,37 @@ export interface RocketDrawOptions {
   noseCrumpled: boolean;
   scalePxPerM: number;
   animTime: number;
+  showPadGuides?: boolean;
 }
 
 /**
- * Whitebox geometric vector rocket renderer.
+ * Hand-crafted PET bottle rocket vector renderer.
  * Draws the rocket centered at its physical midpoint along +X (nose at +L/2, nozzle at -L/2).
- * Ready for M2 art pass to upgrade shapes/textures without changing call signatures.
+ * Follows the 2.5m Cola-bottle visual proportions: D = 0.30 L, 3-fin span W = 0.56 L.
  */
 export class RocketRenderer {
+  private traceBottleProfile(
+    ctx: CanvasRenderingContext2D,
+    sToX: (s: number) => number,
+    rEff: number
+  ): void {
+    const rNeck = rEff * 0.36;
+    ctx.beginPath();
+    // 92% -> 76% (s: 0.08 -> 0.24): S-curve shoulder from neck (0.36D) to full cylinder (D)
+    ctx.moveTo(sToX(0.08), -rNeck);
+    ctx.bezierCurveTo(sToX(0.14), -rNeck, sToX(0.17), -rEff, sToX(0.24), -rEff);
+    // 76% -> 18% (s: 0.24 -> 0.82): straight PET body cylinder
+    ctx.lineTo(sToX(0.82), -rEff);
+    // 18% -> 0% (s: 0.82 -> 1.00): rounded dome / bottle base (radius ~0.38 D)
+    ctx.bezierCurveTo(sToX(0.94), -rEff, sToX(1.0), -rEff * 0.62, sToX(1.0), 0);
+    ctx.bezierCurveTo(sToX(1.0), rEff * 0.62, sToX(0.94), rEff, sToX(0.82), rEff);
+    // 18% -> 76% bottom edge
+    ctx.lineTo(sToX(0.24), rEff);
+    // 76% -> 92% bottom S-curve shoulder back to neck
+    ctx.bezierCurveTo(sToX(0.17), rEff, sToX(0.14), rNeck, sToX(0.08), rNeck);
+    ctx.closePath();
+  }
+
   drawRocketLocal(ctx: CanvasRenderingContext2D, opts: RocketDrawOptions): void {
     const {
       resolved,
@@ -37,25 +60,28 @@ export class RocketRenderer {
       noseCrumpled,
       scalePxPerM,
       animTime,
+      showPadGuides = false,
     } = opts;
 
     const { bottle, nose, fins, nozzle, avionics } = resolved;
     const L = bottle.lengthM * scalePxPerM;
-    const D = bottle.diameterM * scalePxPerM;
+    // Proportions: D = 0.30 L (double bottle slightly slimmer 0.24 L so its length reads cleanly)
+    const D = bottle.id === 'bottle_double' ? L * 0.24 : L * 0.3;
     const R = D * 0.5;
 
     // Slight bulge/jitter when overpressurized on launchpad
     const bulge = inRedZone ? 1 + overRatio * 0.08 + Math.sin(animTime * 42) * 0.02 : 1;
     const rEff = R * bulge;
 
-    // Local coordinates: s = 0 at -L/2 (nozzle), s = 1 at +L/2 (nose tip)
+    // Local coordinates: s = 0 at -L/2 (nozzle tip, 100%), s = 1 at +L/2 (nose top, 0%)
     const sToX = (s: number) => (s - 0.5) * L;
+    const inkW = Math.max(1.5, Math.min(2.5, L * 0.024));
 
     ctx.save();
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.strokeStyle = INK;
-    ctx.lineWidth = Math.max(1.8, Math.min(3, scalePxPerM * 0.012));
+    ctx.lineWidth = inkW;
 
     // 1. Deployed Stage 2 Glider Wings (behind body)
     if (stageDeployed && !finBroken) {
@@ -82,69 +108,89 @@ export class RocketRenderer {
       ctx.stroke();
     }
 
-    // 2. Fins (if equipped)
+    // 2. Fins (68%~94% -> s = 0.06..0.32; 3-fin total span W = 0.56 L => side extend = 0.13 L)
     if (fins.id !== 'fins_none') {
-      const finX = sToX(bottle.anchors.fin);
       const isGlider = fins.id === 'fins_balsa_glider';
-      const finSpan = (isGlider ? D * 1.45 : D * 0.85) * (finBroken ? 0.28 : 1);
-      const finChord = L * (isGlider ? 0.28 : 0.22);
+      const finSpan = (isGlider ? L * 0.2 : L * 0.13) * (finBroken ? 0.28 : 1);
+      const rootFrontX = sToX(0.32);
+      const rootBackX = sToX(0.06);
+      const tipFrontX = sToX(0.18);
+      const tipBackX = sToX(0.05);
 
       const wet = fins.id === 'fins_cardboard' ? opts.wetness ?? 0 : 0;
       const finColors: Record<string, string> = {
-        fins_cardboard: `hsl(32 64% ${58-30*wet}%)`,
-        fins_plastic: '#60A5FA',
+        fins_cardboard: wet > 0.05 ? `hsl(40 36% ${92 - 36 * wet}%)` : '#F7F4EC',
+        fins_plastic: '#E2E8F0',
         fins_balsa_glider: '#E9C46A',
       };
-      ctx.fillStyle = finColors[fins.id] ?? '#CBD5E1';
+      ctx.fillStyle = finColors[fins.id] ?? '#F7F4EC';
 
-      // Top & bottom fins
+      // Top & bottom trapezoidal side fins
+      ctx.lineWidth = 1.5;
       for (const side of [-1, 1]) {
+        const yRoot = side * rEff * 0.88;
+        const yTip = wet * finSpan * 0.4 + side * (rEff + finSpan);
         ctx.beginPath();
-        ctx.moveTo(finX + finChord * 0.5, side * rEff * 0.85);
-        ctx.lineTo(finX - finChord * 0.4, wet * finSpan * .5 + side * (rEff + finSpan));
-        ctx.lineTo(finX - finChord * 0.65, wet * finSpan * .5 + side * (rEff + finSpan * 0.85));
-        ctx.lineTo(finX - finChord * 0.45, side * rEff * 0.85);
+        ctx.moveTo(rootFrontX, yRoot);
+        ctx.lineTo(tipFrontX, yTip);
+        ctx.lineTo(tipBackX, yTip * 0.96);
+        ctx.lineTo(rootBackX, side * rEff * 0.45);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
+
+        // Root tape strip (#FACC15, 2~3px)
+        ctx.fillStyle = '#FACC15';
+        const tapeH = Math.max(2, Math.min(3, L * 0.032));
+        ctx.fillRect(
+          sToX(0.1),
+          side < 0 ? yRoot - tapeH : yRoot,
+          sToX(0.3) - sToX(0.1),
+          tapeH
+        );
+        ctx.fillStyle = finColors[fins.id] ?? '#F7F4EC';
       }
+      ctx.lineWidth = inkW;
     }
 
-    // 3. Nozzle
-    const nozX = sToX(bottle.anchors.nozzle);
-    const nozW = L * 0.08;
-    const nozR = Math.max(3, (nozzle.diameterMm / 12) * rEff * 0.48);
+    // 3. Nozzle & Security Ring (92%~100% -> s = 0.00..0.08, width 0.40 D)
+    const nozHalfW = D * 0.2;
     const nozzleColors: Record<string, string> = {
-      nozzle_tape: '#64748B',
+      nozzle_tape: '#334155',
       nozzle_rubber: '#334155',
       nozzle_narrow: '#0F766E',
-      nozzle_valve: '#EAB308',
+      nozzle_valve: '#475569',
     };
-    ctx.fillStyle = nozzleColors[nozzle.id] ?? '#475569';
+    // Nozzle core (#334155)
+    ctx.fillStyle = nozzleColors[nozzle.id] ?? '#334155';
     ctx.beginPath();
-    ctx.moveTo(nozX + nozW * 0.5, -nozR * 0.85);
-    ctx.lineTo(nozX - nozW, -nozR * 1.15);
-    ctx.lineTo(nozX - nozW, nozR * 1.15);
-    ctx.lineTo(nozX + nozW * 0.5, nozR * 0.85);
-    ctx.closePath();
+    ctx.roundRect(sToX(0.0), -nozHalfW, sToX(0.08) - sToX(0.0), nozHalfW * 2, 1.5);
     ctx.fill();
     ctx.stroke();
 
-    // 4. Bottle Body
-    const bodyStart = sToX(0.06);
-    const bodyEnd = sToX(0.9);
-    const bodyLen = bodyEnd - bodyStart;
+    // Tamper-evident security ring (#DC2626) at neck base (s = 0.055..0.09)
+    ctx.fillStyle = '#DC2626';
+    const ringHalfW = D * 0.22;
+    ctx.beginPath();
+    ctx.roundRect(sToX(0.055), -ringHalfW, sToX(0.095) - sToX(0.055), ringHalfW * 2, 1);
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.lineWidth = inkW;
 
+    // 4. Transparent PET Bottle Body (0%~92% -> s = 0.08..1.00)
     const bottleFill: Record<string, string> = {
-      bottle_mineral: '#E0F2FE',
-      bottle_cola: '#DCFCE7',
-      bottle_double: '#FEF3C7',
-      bottle_soda: '#E2E8F0',
+      bottle_mineral: 'rgba(224, 242, 254, 0.88)',
+      bottle_cola: 'rgba(241, 245, 249, 0.90)',
+      bottle_double: 'rgba(254, 243, 199, 0.90)',
+      bottle_soda: 'rgba(226, 232, 240, 0.92)',
     };
-    ctx.fillStyle = inRedZone ? '#FEE2E2' : bottleFill[bottle.id] ?? '#E0F2FE';
+    ctx.fillStyle = inRedZone ? 'rgba(254, 226, 226, 0.92)' : bottleFill[bottle.id] ?? 'rgba(224, 242, 254, 0.88)';
 
     if (isSplit) {
-      // Split gap in the middle for visual comedy
+      const bodyStart = sToX(0.08);
+      const bodyEnd = sToX(0.96);
+      const bodyLen = bodyEnd - bodyStart;
       const mid = (bodyStart + bodyEnd) * 0.5;
       ctx.beginPath();
       ctx.roundRect(bodyStart, -rEff, bodyLen * 0.42, rEff * 2, rEff * 0.3);
@@ -156,59 +202,148 @@ export class RocketRenderer {
       ctx.fill();
       ctx.stroke();
     } else {
-      ctx.beginPath();
-      ctx.roundRect(bodyStart, -rEff, bodyLen, rEff * 2, rEff * 0.35);
+      this.traceBottleProfile(ctx, sToX, rEff);
       ctx.fill();
 
+      // Clipped interior details (water, meniscus, lower blue shadow, waist band, specular highlight, wall ticks)
+      ctx.save();
+      this.traceBottleProfile(ctx, sToX, rEff);
+      ctx.clip();
+
       // Water fill inside bottle
+      const [wMin, wMax] = bottle.waterRange;
       if (waterRatio > 0.005) {
-        ctx.save();
-        ctx.clip();
-        const [wMin, wMax] = bottle.waterRange;
         const fillEndS = wMin + (wMax - wMin) * Math.min(1, waterRatio);
+        const waterStartX = sToX(0.08);
         const waterEndX = sToX(fillEndS);
-        ctx.fillStyle = {
-          prop_water:'#38bdf8bb', prop_brine:'#dbeaf3', prop_syrup:'#d97706',
-          prop_soap:'#2dd4bf', prop_cola_mentos:'#643528'
-        }[opts.fluid ?? 'prop_water'];
-        ctx.fillRect(bodyStart, -rEff * 1.2, Math.max(0, waterEndX - bodyStart), rEff * 2.4);
+        const waterW = Math.max(0, waterEndX - waterStartX);
+
+        const fluidColors: Record<string, string> = {
+          prop_water: 'rgba(56, 189, 248, 0.85)',
+          prop_brine: 'rgba(219, 234, 243, 0.9)',
+          prop_syrup: 'rgba(217, 119, 6, 0.85)',
+          prop_soap: 'rgba(45, 212, 191, 0.85)',
+          prop_cola_mentos: 'rgba(100, 53, 40, 0.88)',
+        };
+        ctx.fillStyle = fluidColors[opts.fluid ?? 'prop_water'] ?? 'rgba(56, 189, 248, 0.85)';
+        ctx.fillRect(waterStartX, -rEff * 1.2, waterW, rEff * 2.4);
+
+        // Lower/underside subtle deep-blue depth shadow rgba(2,132,199,0.25)
+        if ((opts.fluid ?? 'prop_water') === 'prop_water') {
+          ctx.fillStyle = 'rgba(2, 132, 199, 0.25)';
+          ctx.fillRect(waterStartX, rEff * 0.15, waterW, rEff * 1.05);
+          ctx.fillRect(waterStartX, -rEff * 1.2, Math.min(waterW, L * 0.14), rEff * 2.4);
+        }
+
+        // Meniscus top-edge highlight (2px #E0F2FE)
+        ctx.strokeStyle = '#E0F2FE';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(waterEndX, -rEff * 0.98);
+        ctx.quadraticCurveTo(waterEndX - Math.min(3, L * 0.03), 0, waterEndX, rEff * 0.98);
+        ctx.stroke();
+
         if (opts.fluid === 'prop_soap') {
           ctx.strokeStyle = 'white';
-          for (let i=-2;i<=2;i++) {
+          ctx.lineWidth = 1.2;
+          for (let i = -2; i <= 2; i++) {
             ctx.beginPath();
-            ctx.arc(waterEndX,i*rEff*.35,rEff*.18,0,Math.PI*2);
+            ctx.arc(waterEndX, i * rEff * 0.35, rEff * 0.18, 0, Math.PI * 2);
             ctx.stroke();
           }
         }
-        ctx.restore();
-        if (opts.fluid === 'prop_cola_mentos') {
-          ctx.fillStyle = 'white';
-          ctx.beginPath();
-          ctx.arc(waterEndX,-rEff*1.65,4,0,Math.PI*2);
-          ctx.fill();
-          ctx.stroke();
-        }
       }
 
-      // Re-stroke outline
-      ctx.beginPath();
-      ctx.roundRect(bodyStart, -rEff, bodyLen, rEff * 2, rEff * 0.35);
+      // 42%~56% translucent vermilion waist band rgba(220,38,38,0.22), height 0.10 L
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.22)';
+      ctx.fillRect(sToX(0.46), -rEff * 1.05, L * 0.1, rEff * 2.1);
+
+      // Left/upper 1/4 white specular highlight strip (#FFFFFF 45%, width 0.08 D)
+      const hiW = Math.max(1.5, D * 0.08);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.fillRect(sToX(0.24), -rEff * 0.72, sToX(0.84) - sToX(0.24), hiW);
+
+      // Bottle wall graduated ticks (50% opaque ink along lower wall)
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.5)';
+      ctx.lineWidth = 1;
+      for (const pct of [0.2, 0.4, 0.6, 0.8]) {
+        const tx = sToX(wMin + (wMax - wMin) * pct);
+        const tickLen = pct === 0.4 ? rEff * 0.46 : rEff * 0.32;
+        ctx.beginPath();
+        ctx.moveTo(tx, rEff * 0.96);
+        ctx.lineTo(tx, rEff * 0.96 - tickLen);
+        ctx.stroke();
+      }
+
+      // 14%~18% (s = 0.82..0.86) #FACC15 thin tape ring (height 0.04 L, 1px #1E293B stroke)
+      ctx.fillStyle = '#FACC15';
+      ctx.fillRect(sToX(0.82), -rEff * 1.04, L * 0.04, rEff * 2.08);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sToX(0.82), -rEff * 1.04, L * 0.04, rEff * 2.08);
+
+      ctx.restore();
+
+      if (opts.fluid === 'prop_cola_mentos' && waterRatio > 0.005) {
+        const fillEndS = wMin + (wMax - wMin) * Math.min(1, waterRatio);
+        ctx.fillStyle = 'white';
+        ctx.beginPath();
+        ctx.arc(sToX(fillEndS), -rEff * 1.65, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Re-stroke PET outer ink outline (#1E293B)
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = inkW;
+      this.traceBottleProfile(ctx, sToX, rEff);
       ctx.stroke();
 
-      // Double bottle tape seam
+      // Double bottle center tape seam
       if (bottle.canSplit) {
-        const seamX = (bodyStart + bodyEnd) * 0.5;
+        const seamX = sToX(0.5);
         ctx.fillStyle = inRedZone ? '#EF4444' : '#94A3B8';
-        ctx.fillRect(seamX - L * 0.04, -rEff * 1.04, L * 0.08, rEff * 2.08);
-        ctx.strokeRect(seamX - L * 0.04, -rEff * 1.04, L * 0.08, rEff * 2.08);
+        ctx.fillRect(seamX - L * 0.035, -rEff * 1.04, L * 0.07, rEff * 2.08);
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(seamX - L * 0.035, -rEff * 1.04, L * 0.07, rEff * 2.08);
+        ctx.lineWidth = inkW;
       }
+
+      // Recommended fill zone bracket (25%~45%) outside bottle in mint green #6EE7B7 on launchpad
+      if (showPadGuides) {
+        const recStart = sToX(wMin + (wMax - wMin) * 0.25);
+        const recEnd = sToX(wMin + (wMax - wMin) * 0.45);
+        const by = -rEff - 4.5;
+        ctx.save();
+        ctx.strokeStyle = '#6EE7B7';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(recStart, by + 3);
+        ctx.lineTo(recStart, by);
+        ctx.lineTo(recEnd, by);
+        ctx.lineTo(recEnd, by + 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Center fin ridge hint (for 3-fin look)
+    if (fins.id !== 'fins_none') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sToX(0.08), 0);
+      ctx.lineTo(sToX(0.28), 0);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 5. Avionics Pod
     if (avionics.id !== 'avionics_none') {
       const avX = sToX(bottle.anchors.avionics);
       const podW = L * 0.14;
-      const podH = rEff * 0.9;
+      const podH = rEff * 0.85;
       ctx.fillStyle = avionics.hasStage2 ? '#8B5CF6' : '#10B981';
       ctx.beginPath();
       ctx.roundRect(avX - podW * 0.5, -podH * 0.5, podW, podH, 3);
@@ -227,10 +362,10 @@ export class RocketRenderer {
       }
     }
 
-    // 6. Nose Cone
+    // 6. Nose Cone (mounts cleanly over dome when equipped)
     if (nose.id !== 'nose_none') {
-      const noseBaseX = sToX(0.88);
-      const noseLen = noseCrumpled ? L * 0.1 : L * 0.28;
+      const noseBaseX = sToX(0.84);
+      const noseLen = noseCrumpled ? L * 0.12 : L * 0.24;
       const noseColors: Record<string, string> = {
         nose_cardboard: '#E9B97A',
         nose_foam: '#F8FAFC',

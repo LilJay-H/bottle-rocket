@@ -1,191 +1,697 @@
 import type { GameActions, SimSnapshot } from '../types/contracts';
 import type { ScreenPoint } from './camera2d';
 
-const ink = '#1E293B';
-const length = 224;
-const strokeMs = 320;
+const INK = '#1E293B';
+const MUTED = '#475569';
+const PAPER = '#F7F4EC';
+const TAPE_YELLOW = '#FACC15';
+const MINT_SAFE = '#6EE7B7';
+const DANGER_RED = '#DC2626';
+const AIM_ORANGE = '#F97316';
+
+// Underground 240-deg pressure gauge geometry (diameter = 92px, within 84~96px spec)
+const GAUGE_OUTER_R = 46;
+const GAUGE_BEZEL_W = 6;
+const GAUGE_DIAL_R = GAUGE_OUTER_R - GAUGE_BEZEL_W;
+const GAUGE_START_ANG = (150 * Math.PI) / 180; // 7 o'clock
+const GAUGE_SWEEP_ANG = (240 * Math.PI) / 180; // 240 deg clockwise to 5 o'clock
+const GAUGE_END_ANG = GAUGE_START_ANG + GAUGE_SWEEP_ANG;
+
+type DragKind = 'water' | 'angle' | 'pressure';
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
 export class PadControls {
   private snapshot?: SimSnapshot;
-  private origin = { x: 0, y: 0 };
-  private drag?: { id: number; kind: 'pump' | 'water' | 'angle'; offset: number };
-  private pump?: { source: string; timer: number; start: number };
+  private origin: ScreenPoint = { x: 0, y: 0 };
+  private padGround: ScreenPoint = { x: 0, y: 0 };
+  private padLengthPx = 74;
+  private viewportHeight = 720;
+
+  private hoverKind: DragKind | null = null;
+  private drag?: { id: number; kind: DragKind; offset: number };
 
   constructor(private canvas: HTMLCanvasElement, private actions: GameActions) {
-    canvas.addEventListener('pointerdown', e => this.down(e));
-    canvas.addEventListener('pointermove', e => this.move(e));
+    canvas.addEventListener('pointerdown', (e) => this.down(e));
+    canvas.addEventListener('pointermove', (e) => this.move(e));
     const release = (e: PointerEvent) => {
       if (this.drag?.id !== e.pointerId) return;
       this.drag = undefined;
-      this.stopPump('canvas');
+      this.updateCursor();
     };
     canvas.addEventListener('pointerup', release);
     canvas.addEventListener('pointercancel', release);
     canvas.addEventListener('lostpointercapture', release);
+    canvas.addEventListener('pointerleave', () => {
+      if (!this.drag) {
+        this.hoverKind = null;
+        this.updateCursor();
+      }
+    });
     window.addEventListener('blur', () => this.cancel());
   }
 
-  cancel() {
+  cancel(): void {
     this.drag = undefined;
-    this.stopPump();
+    this.hoverKind = null;
     this.snapshot = undefined;
+    this.updateCursor();
   }
 
-  startPump(source: string) {
-    const s = this.snapshot;
-    if (!s || this.pump || s.currentPressureBar >= s.evaluation.pBurstBar) return;
-    this.actions.pumpOnce();
-    this.pump = {
-      source, start: performance.now(),
-      timer: window.setInterval(() => this.actions.pumpOnce(), strokeMs),
+  private updateCursor(): void {
+    if (this.drag) {
+      this.canvas.style.cursor = 'grabbing';
+    } else if (this.hoverKind) {
+      this.canvas.style.cursor = 'grab';
+    } else {
+      this.canvas.style.cursor = '';
+    }
+  }
+
+  private getAimRadius(): number {
+    return Math.max(118, this.padLengthPx + 46);
+  }
+
+  private getGaugeCenter(): ScreenPoint {
+    // Embedded directly under the launchpad in soil; never blocks the right side
+    const maxY = Math.max(this.padGround.y + 72, this.viewportHeight - 96);
+    const y = Math.min(maxY, this.padGround.y + 88);
+    return { x: this.padGround.x, y };
+  }
+
+  private getHandleScreenPoint(s: SimSnapshot): ScreenPoint {
+    const angleRad = (s.launchParams.angleDeg * Math.PI) / 180;
+    const r = this.getAimRadius();
+    return {
+      x: this.origin.x + Math.cos(angleRad) * r,
+      y: this.origin.y - Math.sin(angleRad) * r,
     };
   }
 
-  stopPump(source?: string) {
-    if (!this.pump || (source && source !== this.pump.source)) return;
-    clearInterval(this.pump.timer);
-    this.pump = undefined;
-  }
-
-  private local(e: PointerEvent) {
+  private pointerCoords(e: PointerEvent) {
     const rect = this.canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left - this.origin.x;
-    const y = e.clientY - rect.top - this.origin.y;
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const x = sx - this.origin.x;
+    const y = sy - this.origin.y;
     const angle = this.snapshot!.theta;
     const along = x * Math.cos(angle) - y * Math.sin(angle);
     const across = x * Math.sin(angle) + y * Math.cos(angle);
-    return { x, y, along, across };
+    return { sx, sy, x, y, along, across };
   }
 
   private geometry(s: SimSnapshot) {
     const bottle = s.resolvedLoadout.bottle;
     const [min, max] = bottle.waterRange;
-    const span = (max - min) * length;
-    const surface = min * length + span * s.launchParams.fillRatio;
-    return { span, surface, radius: length * bottle.diameterM / bottle.lengthM / 2 };
+    const span = (max - min) * this.padLengthPx;
+    const surface = min * this.padLengthPx + span * s.launchParams.fillRatio;
+    const diamRatio = bottle.id === 'bottle_double' ? 0.24 : 0.3;
+    const radius = (this.padLengthPx * diamRatio) / 2;
+    return { span, surface, radius };
   }
 
-  private down(e: PointerEvent) {
+  private hitTest(e: PointerEvent, s: SimSnapshot): DragKind | null {
+    const { sx, sy, x, y, along, across } = this.pointerCoords(e);
+
+    // 1. Underground pressure gauge (dial + paper tag below)
+    const gc = this.getGaugeCenter();
+    const gdx = sx - gc.x;
+    const gdy = sy - gc.y;
+    const inDial = Math.hypot(gdx, gdy) <= GAUGE_OUTER_R + 18;
+    const inTag =
+      Math.abs(gdx) <= 135 &&
+      gdy >= GAUGE_OUTER_R &&
+      gdy <= GAUGE_OUTER_R + 48;
+    if (inDial || inTag) return 'pressure';
+
+    // 2. Aim handle dot & outer angle arc band (strictly outside bottle water hitbox)
+    const handle = this.getHandleScreenPoint(s);
+    const distHandle = Math.hypot(sx - handle.x, sy - handle.y);
+    const distOrigin = Math.hypot(x, y);
+    const aimR = this.getAimRadius();
+    if (
+      distHandle <= 26 ||
+      (distOrigin >= this.padLengthPx + 24 &&
+        distOrigin <= aimR + 30 &&
+        y <= 14 &&
+        x >= -14)
+    ) {
+      return 'angle';
+    }
+
+    // 3. Oversized water-drag hitbox around the shrunken bottle (never shrinks with bottle)
+    const { radius } = this.geometry(s);
+    const waterHalfWidth = Math.max(36, radius + 24);
+    if (
+      along >= -16 &&
+      along <= this.padLengthPx + 18 &&
+      Math.abs(across) <= waterHalfWidth
+    ) {
+      return 'water';
+    }
+
+    return null;
+  }
+
+  private applyPressureFromPointer(sx: number, sy: number, s: SimSnapshot): void {
+    const gc = this.getGaugeCenter();
+    const dx = sx - gc.x;
+    const dy = sy - gc.y;
+    const r = Math.hypot(dx, dy);
+
+    let t: number;
+    if (r >= 24 && dy < GAUGE_OUTER_R * 0.7) {
+      // Radial drag along the 240-deg dial rim
+      let rel = Math.atan2(dy, dx) - GAUGE_START_ANG;
+      while (rel < 0) rel += Math.PI * 2;
+      while (rel >= Math.PI * 2) rel -= Math.PI * 2;
+
+      if (rel <= GAUGE_SWEEP_ANG) {
+        t = rel / GAUGE_SWEEP_ANG;
+      } else {
+        // Dead-zone at the bottom 120 deg: snap to nearest end (0 or 1)
+        const deadMid = GAUGE_SWEEP_ANG + (Math.PI * 2 - GAUGE_SWEEP_ANG) * 0.5;
+        t = rel < deadMid ? 1 : 0;
+      }
+    } else {
+      // Smooth horizontal drag across the dial center or paper tag
+      t = clamp((dx + GAUGE_OUTER_R) / (GAUGE_OUTER_R * 2), 0, 1);
+    }
+
+    const { pBurstBar } = s.evaluation;
+    const chem = (s.effectivePressureBar ?? s.currentPressureBar) - s.currentPressureBar;
+    const targetEff = 1.0 + t * Math.max(0.1, pBurstBar - 1.0);
+    const rawTarget = clamp(targetEff - chem, 1.0, pBurstBar);
+    const rounded = Math.round(rawTarget * 10) / 10;
+    this.actions.setTargetPressure(rounded);
+  }
+
+  private down(e: PointerEvent): void {
     const s = this.snapshot;
     if (!s || this.drag || e.button !== 0) return;
-    const { x, y, along, across } = this.local(e);
-    const { surface, radius } = this.geometry(s);
-    if (Math.abs(x - this.pumpX) <= 46 && y >= -136 && y <= 10) {
-      this.drag = { id: e.pointerId, kind: 'pump', offset: 0 };
-      this.startPump('canvas');
-    } else if (Math.abs(along - surface) <= 14 && Math.abs(across) <= radius + 16) {
+    const hit = this.hitTest(e, s);
+    if (!hit) return;
+
+    const { sx, sy, along } = this.pointerCoords(e);
+    if (hit === 'water') {
+      const { surface } = this.geometry(s);
       this.drag = { id: e.pointerId, kind: 'water', offset: along - surface };
-    } else if (Math.hypot(x, y) < 180 || (along < length && along > 0 && Math.abs(across) < radius)) {
+    } else if (hit === 'angle') {
       this.drag = { id: e.pointerId, kind: 'angle', offset: 0 };
-      this.move(e);
-    } else return;
+      this.applyAngleFromPointer(e);
+    } else if (hit === 'pressure') {
+      this.drag = { id: e.pointerId, kind: 'pressure', offset: 0 };
+      this.applyPressureFromPointer(sx, sy, s);
+    }
+
+    this.hoverKind = hit;
     this.canvas.setPointerCapture(e.pointerId);
+    this.updateCursor();
   }
 
-  private move(e: PointerEvent) {
+  private applyAngleFromPointer(e: PointerEvent): void {
+    const { x, y } = this.pointerCoords(e);
+    const deg = Math.round(
+      (Math.atan2(Math.max(0.05, -y), Math.max(0.05, x)) * 180) / Math.PI
+    );
+    this.actions.setAngle(clamp(deg, 15, 85));
+  }
+
+  private move(e: PointerEvent): void {
     const s = this.snapshot;
-    if (!s || this.drag?.id !== e.pointerId) return;
-    const { x, y, along } = this.local(e);
+    if (!s) return;
+
+    if (!this.drag) {
+      const nextHover = this.hitTest(e, s);
+      if (nextHover !== this.hoverKind) {
+        this.hoverKind = nextHover;
+        this.updateCursor();
+      }
+      return;
+    }
+
+    if (this.drag.id !== e.pointerId) return;
+
     if (this.drag.kind === 'angle') {
-      this.actions.setAngle(Math.round(Math.atan2(Math.max(0.05, -y), Math.max(0.05, x)) * 180 / Math.PI));
+      this.applyAngleFromPointer(e);
     } else if (this.drag.kind === 'water') {
+      const { along } = this.pointerCoords(e);
       const { span, surface } = this.geometry(s);
-      const ratio = s.launchParams.fillRatio + (along - this.drag.offset - surface) / span;
-      this.actions.setFillRatio(Math.round(ratio * 100) / 100);
+      const ratio =
+        s.launchParams.fillRatio + (along - this.drag.offset - surface) / Math.max(1, span);
+      this.actions.setFillRatio(clamp(Math.round(ratio * 100) / 100, 0, 0.8));
+    } else if (this.drag.kind === 'pressure') {
+      const { sx, sy } = this.pointerCoords(e);
+      this.applyPressureFromPointer(sx, sy, s);
     }
   }
 
-  setup(s: SimSnapshot, origin: ScreenPoint) {
+  setup(
+    s: SimSnapshot,
+    origin: ScreenPoint,
+    padGround: ScreenPoint,
+    ppm: number,
+    viewportHeight: number
+  ): number {
     this.origin = origin;
+    this.padGround = padGround;
+    this.viewportHeight = viewportHeight;
+    // Shrink bottle on launchpad to ~2.5m ruler width
+    this.padLengthPx = Math.max(64, Math.min(92, ppm * 2.5));
+
     if (s.isQuickPumping) this.cancel();
     else this.snapshot = s;
-    if (s.currentPressureBar >= s.evaluation.pBurstBar) this.stopPump();
-    return length / s.resolvedLoadout.bottle.lengthM;
+
+    return this.padLengthPx / s.resolvedLoadout.bottle.lengthM;
   }
 
-  // RocketRenderer uses a centred local frame. Keep its nozzle on the stand.
-  center(ctx: CanvasRenderingContext2D) {
-    ctx.translate(length / 2, 0);
+  // RocketRenderer uses a centered local frame; keep its nozzle seated on the stand.
+  center(ctx: CanvasRenderingContext2D): void {
+    ctx.translate(this.padLengthPx / 2, 0);
   }
 
-  drawSurface(ctx: CanvasRenderingContext2D, s: SimSnapshot) {
+  // Waterline drag grab ears in bottle local frame
+  drawSurface(ctx: CanvasRenderingContext2D, s: SimSnapshot): void {
     const { surface, radius } = this.geometry(s);
+    const active = this.drag?.kind === 'water' || this.hoverKind === 'water';
+
     ctx.save();
-    ctx.translate(surface - length / 2, 0);
-    ctx.strokeStyle = ink;
+    ctx.translate(surface - this.padLengthPx / 2, 0);
+
+    // Subtle waterline meniscus highlight across bottle
+    ctx.strokeStyle = '#E0F2FE';
     ctx.lineWidth = 2;
-    ctx.fillStyle = 'white';
-    ctx.fillRect(-2, -radius, 4, radius * 2);
-    ctx.fillStyle = '#FACC15';
+    ctx.beginPath();
+    ctx.moveTo(0, -radius + 1);
+    ctx.lineTo(0, radius - 1);
+    ctx.stroke();
+
+    // Yellow tape grab ears protruding from both sides of the bottle
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.fillStyle = TAPE_YELLOW;
+    const earW = active ? 9 : 7;
+    const earH = active ? 8 : 6.5;
     for (const side of [-1, 1]) {
+      const cy = side * (radius + earH * 0.5 + 1);
       ctx.beginPath();
-      ctx.roundRect(-10, side * radius - 6, 20, 12, 3);
+      ctx.roundRect(-earW * 0.5, cy - earH * 0.5, earW, earH, 2);
       ctx.fill();
+      ctx.stroke();
+    }
+
+    if (active) {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.roundRect(
+        -12,
+        -(radius + 13),
+        24,
+        (radius + 13) * 2,
+        6
+      );
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  private get pumpX() {
-    return Math.min(334, this.canvas.clientWidth - this.origin.x - 58);
-  }
+  // Restored launchpad aim guide: dashed arc, angle scale ticks, ray, draggable handle dot & live readout
+  drawAimGuide(ctx: CanvasRenderingContext2D, s: SimSnapshot): void {
+    const origin = this.origin;
+    const r = this.getAimRadius();
+    const angleDeg = Math.round(s.launchParams.angleDeg);
+    const angleRad = (s.launchParams.angleDeg * Math.PI) / 180;
+    const active = this.drag?.kind === 'angle' || this.hoverKind === 'angle';
 
-  drawPump(ctx: CanvasRenderingContext2D, s: SimSnapshot) {
+    const startRad = (-85 * Math.PI) / 180;
+    const endRad = (-15 * Math.PI) / 180;
+
     ctx.save();
-    ctx.translate(this.origin.x + this.pumpX, this.origin.y);
-    ctx.strokeStyle = ink;
-    ctx.lineWidth = 3;
-    const box = (x: number, y: number, w: number, h: number, color: string) => {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.roundRect(x, y, w, h, 5);
-      ctx.fill();
-      ctx.stroke();
-    };
-    const phase = this.pump ? ((performance.now() - this.pump.start) % strokeMs) / strokeMs : 0;
-    const dy = 36 * Math.min(phase / 0.625, (1 - phase) / 0.375);
-    box(-5, -120 + dy, 10, 60, '#CBD5E1');
-    box(-39, -130 + dy, 78, 17, '#FACC15');
-    box(-15, -72, 30, 72, '#F97316');
-    box(-42, -5, 84, 12, '#64748B');
-    ctx.fillStyle = ink;
-    ctx.font = 'bold 15px "Microsoft YaHei", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('按住打气 [P]', 0, 31);
 
-    ctx.translate(-108, -7);
-    const p = s.effectivePressureBar ?? s.currentPressureBar;
-    const { pSafeBar, pBurstBar } = s.evaluation;
-    const angle = (value: number) => Math.PI * (1 + Math.min(1, Math.max(0, (value - 1) / (pBurstBar - 1))));
+    // 1. Dashed aim arc (15 deg to 85 deg)
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.42)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 4]);
     ctx.beginPath();
-    ctx.arc(0, 0, 55, Math.PI, Math.PI * 2);
-    ctx.closePath();
-    ctx.fillStyle = '#F7F4EC';
+    ctx.arc(origin.x, origin.y, r, startRad, endRad);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 2. Angle scale ticks & degree labels
+    ctx.font = '600 10px "Bahnschrift", "Segoe UI", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const deg of [15, 30, 45, 60, 75, 85]) {
+      const a = (-deg * Math.PI) / 180;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      const isMajor = deg % 15 === 0;
+      const inner = r - (isMajor ? 6 : 4);
+      const outer = r + (isMajor ? 4 : 3);
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
+      ctx.lineWidth = isMajor ? 1.6 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(origin.x + cos * inner, origin.y + sin * inner);
+      ctx.lineTo(origin.x + cos * outer, origin.y + sin * outer);
+      ctx.stroke();
+
+      if (deg === 30 || deg === 45 || deg === 60 || deg === 75) {
+        ctx.fillStyle = MUTED;
+        ctx.fillText(`${deg}°`, origin.x + cos * (r + 16), origin.y + sin * (r + 16));
+      }
+    }
+
+    // 3. Aim ray extending cleanly outside the rocket nose out to the handle
+    const rayStartR = this.padLengthPx + 6;
+    const tipX = origin.x + Math.cos(angleRad) * r;
+    const tipY = origin.y - Math.sin(angleRad) * r;
+    ctx.strokeStyle = AIM_ORANGE;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(
+      origin.x + Math.cos(angleRad) * rayStartR,
+      origin.y - Math.sin(angleRad) * rayStartR
+    );
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 4. Draggable handle dot (+ hover/drag halo)
+    if (active) {
+      ctx.strokeStyle = TAPE_YELLOW;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, 13, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.fillStyle = AIM_ORANGE;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, 8, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(0, 0, 47, angle(pSafeBar), Math.PI * 2);
-    ctx.strokeStyle = '#DC2626';
-    ctx.lineWidth = 10;
+    ctx.arc(tipX - 2, tipY - 2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 5. Real-time angle readout pill following handle
+    const label = `${angleDeg}°`;
+    ctx.font = '700 13px "Bahnschrift", "Segoe UI", monospace';
+    const textW = ctx.measureText(label).width;
+    const pillW = textW + 14;
+    const pillH = 22;
+    const px = tipX + 14;
+    const py = tipY - pillH * 0.5;
+
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.25)';
+    ctx.beginPath();
+    ctx.roundRect(px + 2, py + 2, pillW, pillH, 5);
+    ctx.fill();
+
+    ctx.fillStyle = PAPER;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, pillH, 5);
+    ctx.fill();
     ctx.stroke();
-    ctx.strokeStyle = ink;
-    for (let i = 0; i <= 10; i++) {
+
+    ctx.fillStyle = INK;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, px + pillW * 0.5, py + pillH * 0.5 + 0.5);
+
+    ctx.restore();
+  }
+
+  // Underground direct-drag circular pressure gauge embedded in soil directly below launchpad
+  drawUndergroundGauge(ctx: CanvasRenderingContext2D, s: SimSnapshot): void {
+    const gc = this.getGaugeCenter();
+    const { pSafeBar, pBurstBar } = s.evaluation;
+    const chem = (s.effectivePressureBar ?? s.currentPressureBar) - s.currentPressureBar;
+    const shownP =
+      chem + (s.isQuickPumping ? s.currentPressureBar : s.launchParams.targetPressureBar);
+
+    const span = Math.max(0.1, pBurstBar - 1.0);
+    const valToAng = (v: number) =>
+      GAUGE_START_ANG + clamp((v - 1.0) / span, 0, 1) * GAUGE_SWEEP_ANG;
+
+    const safeAng = valToAng(pSafeBar);
+    const curAng = valToAng(shownP);
+    const inRed = shownP > pSafeBar;
+    const isHigh = !inRed && shownP >= pSafeBar * 0.85;
+    const over = inRed
+      ? clamp((shownP - pSafeBar) / Math.max(0.01, pBurstBar - pSafeBar), 0, 1)
+      : 0;
+    const burstPct = inRed ? Math.round(over * over * 100) : 0;
+    const active = this.drag?.kind === 'pressure' || this.hoverKind === 'pressure';
+
+    ctx.save();
+    ctx.translate(gc.x, gc.y);
+
+    // 1. Soil recessed shadow (offset +2px down, rgba(30,41,59,0.45))
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.45)';
+    ctx.beginPath();
+    ctx.arc(0, 2, GAUGE_OUTER_R + 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Hover / Drag yellow dashed halo around outer bezel
+    if (active) {
       ctx.save();
-      ctx.rotate(Math.PI * (1 + i / 10));
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = TAPE_YELLOW;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
       ctx.beginPath();
-      ctx.moveTo(i % 5 ? 45 : 39, 0);
-      ctx.lineTo(51, 0);
+      ctx.arc(0, 0, GAUGE_OUTER_R + 5.5, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
-    ctx.lineWidth = 4;
+
+    // 3. Matte old-brass outer bezel (6px, #D6C7A9, 2px #1E293B stroke)
+    ctx.fillStyle = '#D6C7A9';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(41 * Math.cos(angle(p)), 41 * Math.sin(angle(p)));
+    ctx.arc(0, 0, GAUGE_OUTER_R, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = p > pSafeBar ? '#B91C1C' : ink;
-    ctx.fillText(p.toFixed(1) + ' bar', 0, 23);
+
+    // 4 rivets on bezel
+    const rivetR = GAUGE_OUTER_R - GAUGE_BEZEL_W * 0.5;
+    for (const deg of [45, 135, 225, 315]) {
+      const a = (deg * Math.PI) / 180;
+      const rx = Math.cos(a) * rivetR;
+      const ry = Math.sin(a) * rivetR;
+      ctx.fillStyle = MUTED;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath();
+      ctx.arc(rx - 0.5, ry - 0.5, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 4. Warm paper dial face (#F7F4EC)
+    ctx.fillStyle = PAPER;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, GAUGE_DIAL_R, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 5. Safe recommended outer arc (4px #6EE7B7)
+    const safeTrackR = GAUGE_DIAL_R - 5;
+    ctx.strokeStyle = MINT_SAFE;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'butt';
+    ctx.beginPath();
+    ctx.arc(0, 0, safeTrackR, GAUGE_START_ANG, safeAng);
+    ctx.stroke();
+
+    // 6. Danger red zone arc band (9px #DC2626 + 45 deg light diagonal stripes)
+    const redInnerR = GAUGE_DIAL_R - 11;
+    const redOuterR = GAUGE_DIAL_R - 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, redOuterR, safeAng, GAUGE_END_ANG);
+    ctx.arc(0, 0, redInnerR, GAUGE_END_ANG, safeAng, true);
+    ctx.closePath();
+    ctx.fillStyle = DANGER_RED;
+    ctx.fill();
+
+    // 45-degree light warning hatch inside red arc band
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.lineWidth = 1.6;
+    for (let k = -GAUGE_DIAL_R * 2; k <= GAUGE_DIAL_R * 2; k += 6) {
+      ctx.beginPath();
+      ctx.moveTo(k, -GAUGE_DIAL_R);
+      ctx.lineTo(k + GAUGE_DIAL_R * 2, GAUGE_DIAL_R);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 7. Dial tick marks around 240 deg arc
+    for (let i = 0; i <= 12; i++) {
+      const a = GAUGE_START_ANG + (i / 12) * GAUGE_SWEEP_ANG;
+      const major = i % 3 === 0;
+      const r0 = GAUGE_DIAL_R - (major ? 10 : 6);
+      const r1 = GAUGE_DIAL_R - 2;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = major ? 1.8 : 1.1;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+      ctx.stroke();
+    }
+
+    // 8. Bold red-zone threshold milestone line (3px #1E293B)
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(safeAng) * (GAUGE_DIAL_R - 13), Math.sin(safeAng) * (GAUGE_DIAL_R - 13));
+    ctx.lineTo(Math.cos(safeAng) * (GAUGE_DIAL_R - 1), Math.sin(safeAng) * (GAUGE_DIAL_R - 1));
+    ctx.stroke();
+
+    // 9. Unit label upper-center ("bar")
+    ctx.fillStyle = MUTED;
+    ctx.font = '600 11px "Bahnschrift", "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('bar', 0, -11);
+
+    // Subtle hint inside bottom open sector
+    ctx.fillStyle = inRed ? DANGER_RED : MUTED;
+    ctx.font = '700 10px "Bahnschrift", "Segoe UI", sans-serif';
+    ctx.fillText(inRed ? '红区' : '拖动调压', 0, 21);
+
+    // 10. Pointed solid #1E293B needle
+    ctx.save();
+    ctx.rotate(curAng);
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.moveTo(-7, -2.5);
+    ctx.lineTo(GAUGE_DIAL_R - 7, 0);
+    ctx.lineTo(-7, 2.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // 11. Center yellow tape pivot cap (#FACC15, 1.5px #1E293B stroke)
+    ctx.fillStyle = TAPE_YELLOW;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 12. Paper readout tag below gauge (gap 7px, centered tape, live X.X / Y.YY bar · 爆瓶风险 Z%)
+    const numText = shownP.toFixed(1);
+    const midText = ` / ${pBurstBar.toFixed(2)} bar · `;
+    const riskText = `爆瓶风险 ${burstPct}%`;
+
+    const fontNum = '700 18px "Bahnschrift", "Segoe UI", monospace';
+    const fontUnit = '600 12px "Bahnschrift", "Segoe UI", "Microsoft YaHei", sans-serif';
+    const fontRisk = '700 12px "Bahnschrift", "Segoe UI", "Microsoft YaHei", sans-serif';
+
+    ctx.font = fontNum;
+    const wNum = ctx.measureText(numText).width;
+    ctx.font = fontUnit;
+    const wMid = ctx.measureText(midText).width;
+    ctx.font = fontRisk;
+    const wRisk = ctx.measureText(riskText).width;
+
+    const padL = 12;
+    const dotSpace = 14;
+    const padR = inRed ? 15 : 12;
+    const tagW = Math.ceil(padL + dotSpace + wNum + wMid + wRisk + padR);
+    const tagH = 30;
+    const tagX = -tagW * 0.5;
+    const tagY = GAUGE_OUTER_R + 7;
+
+    // Hard offset shadow (2px 2px 0 rgba(30,41,59,0.28))
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(tagX + 2, tagY + 2, tagW, tagH, 4);
+    ctx.fill();
+
+    // Warm paper body (#F7F4EC, 1.5px #1E293B stroke, 4px radius)
+    ctx.fillStyle = PAPER;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(tagX, tagY, tagW, tagH, 4);
+    ctx.fill();
+
+    // Right-edge 3px vermilion vertical accent bar when in red zone
+    if (inRed) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(tagX, tagY, tagW, tagH, 4);
+      ctx.clip();
+      ctx.fillStyle = DANGER_RED;
+      ctx.fillRect(tagX + tagW - 4, tagY, 4, tagH);
+      ctx.restore();
+    }
+
+    // Re-stroke tag border
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(tagX, tagY, tagW, tagH, 4);
+    ctx.stroke();
+
+    // Top-center semi-transparent yellow tape piece
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.78)';
+    ctx.fillRect(-15, tagY - 4, 30, 7);
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.35)';
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(-15, tagY - 4, 30, 7);
+
+    // Status color dot
+    const dotColor = inRed ? DANGER_RED : isHigh ? TAPE_YELLOW : MINT_SAFE;
+    const cy = tagY + tagH * 0.5;
+    ctx.fillStyle = dotColor;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(tagX + padL + 4, cy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Text segments
+    let cursorX = tagX + padL + dotSpace;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = fontNum;
+    ctx.fillStyle = inRed ? DANGER_RED : INK;
+    ctx.fillText(numText, cursorX, cy + 0.5);
+    cursorX += wNum;
+
+    ctx.font = fontUnit;
+    ctx.fillStyle = MUTED;
+    ctx.fillText(midText, cursorX, cy + 1);
+    cursorX += wMid;
+
+    ctx.font = fontRisk;
+    ctx.fillStyle = inRed ? DANGER_RED : MUTED;
+    ctx.fillText(riskText, cursorX, cy + 1);
+
     ctx.restore();
   }
 }

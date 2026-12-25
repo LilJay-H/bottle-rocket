@@ -87,6 +87,7 @@ export class CanvasStage {
     if (!snapshot.burstOccurred) {
       const rocketY = snapshot.phase === 'launchpad' ? 0.25 : snapshot.y + 0.18;
       const pos = this.camera.worldToScreen(snapshot.x, rocketY);
+      const padGround = this.camera.worldToScreen(0, 0);
       const { bottle } = snapshot.resolvedLoadout;
       const inRedZone = (snapshot.effectivePressureBar ?? snapshot.currentPressureBar) > snapshot.evaluation.pSafeBar;
       const overRatio = inRedZone
@@ -96,7 +97,9 @@ export class CanvasStage {
 
       // Minimum visual size so rocket remains clearly readable when zoomed out at 550m
       const minScale = 46 / bottle.lengthM;
-      const scalePxPerM = onPad ? this.pad.setup(snapshot, pos) : Math.max(minScale, this.camera.pixelsPerMeter * 2.4);
+      const scalePxPerM = onPad
+        ? this.pad.setup(snapshot, pos, padGround, this.camera.pixelsPerMeter, height)
+        : Math.max(minScale, this.camera.pixelsPerMeter * 2.4);
 
       this.ctx.save();
       this.ctx.translate(pos.x, pos.y);
@@ -116,10 +119,15 @@ export class CanvasStage {
         noseCrumpled: snapshot.noseCrumpled,
         scalePxPerM,
         animTime: this.animTime,
+        showPadGuides: onPad,
       });
       if (onPad) this.pad.drawSurface(this.ctx, snapshot);
       this.ctx.restore();
-      if (onPad) this.pad.drawPump(this.ctx, snapshot);
+
+      if (onPad) {
+        this.pad.drawAimGuide(this.ctx, snapshot);
+        this.pad.drawUndergroundGauge(this.ctx, snapshot);
+      }
     }
 
     // Draw particles & floating banners

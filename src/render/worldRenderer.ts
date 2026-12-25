@@ -122,11 +122,6 @@ export class WorldRenderer {
     if (snapshot.phase !== 'launchpad' && snapshot.currentTrail.length >= 2) {
       this.drawTrail(ctx, camera, snapshot.currentTrail, 'rgba(249, 115, 22, 0.72)', [], 2.5);
     }
-
-    // 10. Launchpad drag-to-aim angle arc
-    if (snapshot.phase === 'launchpad') {
-      this.drawAimGuide(ctx, camera, snapshot);
-    }
   }
 
   private drawSky(
@@ -420,48 +415,6 @@ export class WorldRenderer {
       else ctx.lineTo(pt.x, pt.y);
     }
     ctx.stroke();
-    ctx.restore();
-  }
-
-  private drawAimGuide(
-    ctx: CanvasRenderingContext2D,
-    camera: Camera2D,
-    snapshot: SimSnapshot
-  ): void {
-    const origin = camera.worldToScreen(0, 0.25);
-    const radius = Math.max(54, camera.pixelsPerMeter * 2.6);
-    const angleRad = (snapshot.launchParams.angleDeg * Math.PI) / 180;
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(30, 41, 59, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 5]);
-    ctx.beginPath();
-    ctx.arc(origin.x, origin.y, radius, -Math.PI * 0.47, -Math.PI * 0.08);
-    ctx.stroke();
-
-    // Aim ray
-    ctx.setLineDash([]);
-    ctx.strokeStyle = '#F97316';
-    ctx.lineWidth = 2.5;
-    const tipX = origin.x + Math.cos(angleRad) * (radius + 14);
-    const tipY = origin.y - Math.sin(angleRad) * (radius + 14);
-    ctx.beginPath();
-    ctx.moveTo(origin.x, origin.y);
-    ctx.lineTo(tipX, tipY);
-    ctx.stroke();
-
-    // Drag handle dot
-    ctx.fillStyle = '#F97316';
-    ctx.strokeStyle = INK;
-    ctx.beginPath();
-    ctx.arc(tipX, tipY, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = INK;
-    ctx.font = 'bold 13px monospace';
-    ctx.fillText(`${Math.round(snapshot.launchParams.angleDeg)}°`, tipX + 12, tipY - 4);
     ctx.restore();
   }
 }
